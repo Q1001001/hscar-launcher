@@ -533,12 +533,43 @@ public class SettingsActivity extends Activity {
         perf.addView(perfState);
         page.addView(perf, cardLp());
         syncPerf(perfState);
+
+        header("Частоты процессора", "В режиме «Машина» прошивка при загрузке закрепляет частоты: малые ядра 1,6 ГГц, большие 1,8 ГГц, " +
+                "и ядра не сбрасывают частоту даже в простое — бокс постоянно греется.\n\nПереключатель возвращает пределы по железу: " +
+                "в простое частота снижается (меньше нагрев), под нагрузкой большие ядра поднимаются до 2,2 ГГц (+22 %). " +
+                "От перегрева защищают пороги троттлинга слева.\n\nВозможно, производитель закрепил частоты ради стабильности картинки " +
+                "на магнитоле: если в машине изображение начнёт подтормаживать или пропадать — выключите. Применяется сразу и после каждой загрузки.");
+        LinearLayout fc = card();
+        final TextView fState = text("", 14, Theme.DIM, false);
+        fState.setPadding(px(18), px(4), px(18), px(10));
+        fState.setLineSpacing(0, 1.15f);
+        fc.addView(sw("Полные частоты в режиме «Машина»", PerfCtl.fullFreq(this), (b, on) -> {
+            AppRepo r = AppRepo.get(this);
+            r.save(r.prefs.edit().putBoolean(PerfCtl.K_FULL_FREQ, on));
+            r.bg.execute(() -> {
+                String err = PerfCtl.applyCarFreq(this);
+                ui.post(() -> {
+                    if (err != null) android.widget.Toast.makeText(this, "Не удалось: " + err, android.widget.Toast.LENGTH_LONG).show();
+                    syncFreq(fState);
+                });
+            });
+        }, true));
+        fc.addView(fState);
+        page.addView(fc, cardLp());
+        syncFreq(fState);
+    }
+
+    private void syncFreq(TextView t) {
+        Boolean car = BoxMode.carRunning();
+        t.setText("Сейчас: " + PerfCtl.freqSummary() + "\nРежим бокса — " + (car == null ? "неизвестно"
+                : car ? "«Машина»" : "«Отладка»: прошивка частоты не ограничивает"));
     }
 
     private void buildSys() {
         LinearLayout[] col = columns();
         page = col[0];
         buildHome();
+        buildBoxMode();
 
         page = col[1];
         header("Системная панель", "Свайп сверху вниз в полноэкранных приложениях выводит системную строку состояния и шторку Android. " +
@@ -568,6 +599,61 @@ public class SettingsActivity extends Activity {
         page.addView(barsCard, cardLp());
 
         buildSecurity();
+    }
+
+    // ---------------------------------------------------------------- режим бокса (машина / отладка)
+
+    private void buildBoxMode() {
+        header("Режим бокса", "«Машина» — бокс представляется магнитоле как iPhone, и его экран показывается через CarPlay. " +
+                "adb по USB при этом не работает: установщик HSCar и управление с компьютера (scrcpy) недоступны.\n\n" +
+                "«Отладка» — бокс подключается к компьютеру как обычное Android-устройство с adb. Магнитола его не видит.\n\n" +
+                "Режим переключает штатный скрипт прошивки при загрузке, поэтому нужна перезагрузка. " +
+                "В режиме «Машина» прошивка закрепляет частоты процессора: малые ядра 1,6 ГГц, большие 1,8 ГГц.");
+        final boolean car = BoxMode.carSelected();
+        Boolean running = BoxMode.carRunning();
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        for (final boolean m : new boolean[]{ true, false }) {
+            TextView b = chip(m ? "Машина" : "Отладка", m == car);
+            b.setOnClickListener(v -> { if (m != BoxMode.carSelected()) confirmBoxMode(m); });
+            seg.addView(b, chipLp());
+        }
+        page.addView(seg);
+        String now = running == null ? "неизвестно" : running ? "машина (CarPlay)" : "отладка (adb по USB)";
+        boolean pending = running != null && running != car;
+        TextView st = text("Сейчас работает: " + now + (pending ? ". Новый режим — после перезагрузки" : ""), 14,
+                pending ? 0xFFFF9F0A : Theme.DIM, false);
+        st.setPadding(px(4), px(10), px(4), 0);
+        page.addView(st);
+        if (pending) {
+            TextView rb = chip("Перезагрузить", true);
+            rb.setOnClickListener(v -> BoxMode.reboot(this));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.topMargin = px(10);
+            page.addView(rb, lp);
+        }
+    }
+
+    private void confirmBoxMode(final boolean car) {
+        String msg = car
+                ? "После перезагрузки бокс будет работать с магнитолой через CarPlay. adb по USB перестанет работать: " +
+                  "установщик HSCar и scrcpy будут недоступны. Вернуть режим «Отладка» можно здесь же."
+                : "После перезагрузки бокс будет подключаться к компьютеру с adb по USB. Магнитола перестанет его видеть, " +
+                  "пока не вернёте режим «Машина».";
+        new AlertDialog.Builder(this, Theme.dialog())
+                .setTitle(car ? "Режим «Машина»" : "Режим «Отладка»")
+                .setMessage(msg)
+                .setPositiveButton("Перезагрузить сейчас", (d, w) -> { if (applyBoxMode(car)) BoxMode.reboot(this); })
+                .setNeutralButton("Позже", (d, w) -> applyBoxMode(car))
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private boolean applyBoxMode(boolean car) {
+        String err = BoxMode.select(car);
+        if (err != null) android.widget.Toast.makeText(this, "Не удалось: " + err, android.widget.Toast.LENGTH_LONG).show();
+        showSection(S_SYSTEM);
+        return err == null;
     }
 
     // ---------------------------------------------------------------- безопасность

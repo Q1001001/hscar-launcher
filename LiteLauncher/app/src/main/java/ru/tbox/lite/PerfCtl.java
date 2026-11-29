@@ -36,6 +36,60 @@ final class PerfCtl {
         setProp(on ? "ctl.stop" : "ctl.start", "savelog");
     }
 
+    // ---------------------------------------------------------------- частоты в режиме «Машина»
+
+    /**
+     * В режиме «Машина» скрипт прошивки sd-reverse.sh закрепляет частоты: min = max = 1612 МГц (малые ядра)
+     * и 1804 МГц (большие). Файлы scaling_*_freq принадлежат uid system, поэтому HSCar возвращает пределы по железу
+     * сам, без root. Настройка — в prefs лаунчера; по умолчанию включена.
+     */
+    static final String K_FULL_FREQ = "full_freq_car";
+    static final int[] CLUSTERS = { 0, 4 };
+    private static final int[] VENDOR_PIN = { 1612800, 1804800 };
+
+    static boolean fullFreq(android.content.Context c) { return AppRepo.get(c).prefs.getBoolean(K_FULL_FREQ, true); }
+
+    static int freq(int cpu, String name) {
+        try { return Integer.parseInt(ThermalCtl.read(new File("/sys/devices/system/cpu/cpu" + cpu + "/cpufreq/" + name)).trim()); }
+        catch (Exception e) { return -1; }
+    }
+
+    private static boolean write(int cpu, String name, int v) {
+        try (FileWriter w = new FileWriter("/sys/devices/system/cpu/cpu" + cpu + "/cpufreq/" + name)) { w.write(String.valueOf(v)); return true; }
+        catch (Exception e) { Log.w(Hidden.TAG, "cpu" + cpu + "/" + name + "=" + v, e); return false; }
+    }
+
+    /** Пределы кластера: сначала max, потом min (иначе ядро отклонит min выше текущего max). */
+    private static boolean setLimits(int cpu, int min, int max) {
+        boolean ok = write(cpu, "scaling_max_freq", max);
+        ok &= write(cpu, "scaling_min_freq", min);
+        return ok;
+    }
+
+    /**
+     * Применить настройку. Включена — пределы по железу (в режиме «Отладка» они и так такие, запись безвредна).
+     * Выключена — в режиме «Машина» вернуть закрепление прошивки, в «Отладке» ничего не трогать.
+     * @return null — успешно, иначе текст ошибки.
+     */
+    static String applyCarFreq(android.content.Context c) {
+        boolean full = fullFreq(c);
+        Boolean car = BoxMode.carRunning();
+        boolean ok = true;
+        for (int i = 0; i < CLUSTERS.length; i++) {
+            int cpu = CLUSTERS[i];
+            if (full) ok &= setLimits(cpu, freq(cpu, "cpuinfo_min_freq"), freq(cpu, "cpuinfo_max_freq"));
+            else if (Boolean.TRUE.equals(car)) ok &= setLimits(cpu, VENDOR_PIN[i], VENDOR_PIN[i]);
+        }
+        Log.i(Hidden.TAG, "частоты: " + (full ? "полные" : "как в прошивке") + ", режим " + (car == null ? "?" : car ? "машина" : "отладка")
+                + " → " + freqSummary() + (ok ? "" : " (запись не удалась)"));
+        return ok ? null : "нет доступа к scaling_*_freq";
+    }
+
+    static String freqSummary() {
+        return "малые " + freq(0, "scaling_min_freq") / 1000 + "–" + freq(0, "scaling_max_freq") / 1000
+                + ", большие " + freq(4, "scaling_min_freq") / 1000 + "–" + freq(4, "scaling_max_freq") / 1000 + " МГц";
+    }
+
     static String prop(String k) {
         try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, k); }
         catch (Throwable t) { return ""; }

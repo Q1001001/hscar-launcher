@@ -110,6 +110,9 @@ public class DockService extends Service {
         media = new MediaCtl(this, this::showMedia);
         media.start();
         media.maybeResume();
+        // Частоты процессора в режиме «Машина» (скрипт прошивки закрепляет их при загрузке): сразу после загрузки — с паузой.
+        long freqDelay = android.os.SystemClock.elapsedRealtime() < 3 * 60_000L ? 30_000L : 500L;
+        ui.postDelayed(() -> repo.bg.execute(() -> PerfCtl.applyCarFreq(DockService.this)), freqDelay);
         ui.post(netTick);
         repo.addListener(onRepo);
         Theme.addListener(onTheme);
