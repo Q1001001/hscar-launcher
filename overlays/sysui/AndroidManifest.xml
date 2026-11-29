@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HSCar: снимает ограничение «в шторке не менее 6 плиток» (в прошивке их 5 — редактор не давал ничего убрать). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ru.tbox.sysui" android:versionCode="1" android:versionName="1">
+    <overlay android:targetPackage="com.android.systemui" android:isStatic="false" />
+    <application android:hasCode="false" android:label="HSCar: настройки шторки" />
+</manifest>

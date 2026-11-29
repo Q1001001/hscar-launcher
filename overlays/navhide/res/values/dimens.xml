@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ширина вертикальной навигационной панели (слева в альбомной ориентации). -->
+    <dimen name="navigation_bar_width">0dp</dimen>
+</resources>

@@ -1,0 +1,52 @@
+# --- Только исходники и документация. Дампы бокса, резервные копии и бинарники — не в git.
+
+# macOS / IDE
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Резервные копии разделов (содержат IMEI, ключи, калибровки модема — не публиковать никогда)
+backup_*/
+backup_run.log
+release/*/backup/
+
+# Диагностика с бокса: getprop, logcat, settings, сеть, снимки экрана (серийный номер, сети, местоположение)
+/*.txt
+/*.log
+snap_*/
+syscheck/
+optim/
+
+# Magisk: образы boot и распакованный APK (APK берётся с GitHub, см. tools/make_release.sh)
+magisk/
+
+# Сборка
+LiteLauncher/.gradle/
+LiteLauncher/build/
+LiteLauncher/app/build/
+LiteLauncher/local.properties
+overlays/*/build/
+overlays/*/*.apk
+overlays/*/*.idsig
+bootanim/
+
+# Ключи: публичный тестовый ключ AOSP, но держим вне git — генерируется tools/make_platform_keystore.sh
+LiteLauncher/keys/
+
+# Комплекты релиза: в git — документация, скрипты, скриншоты; бинарники — в GitHub Releases
+release/*.zip
+release/*/*.apk
+release/*/installer/payload/*.apk
+release/*/installer/payload/*.zip
+release/*/installer/platform-tools/
+release/HSCar-1.0/
+
+release/*/installer/payload/*.png
+
+# Заметки для ассистента — только локально
+CLAUDE.md
+
+# Локально: рекомендации по распространению и генераторы иконок
+docs/DISTRIBUTION.md
+icons/

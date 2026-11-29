@@ -1,0 +1,550 @@
+package ru.tbox.lite;
+
+import android.app.AlertDialog;
+import android.app.Service;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextClock;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Док слева поверх всех приложений: дата, время, значки сети, до 7 избранных, «Домой».
+ * Окно резервирует место как навигационная панель, поэтому приложения раскладываются правее.
+ */
+public class DockService extends Service {
+
+    static final int WIDTH_DP = 96;
+
+    private static DockService sInstance;
+
+    private WindowManager wm;
+    private AppRepo repo;
+    private View dock, spacer;
+    private LinearLayout favBox;
+    private Glyphs.Home home;
+    private Glyphs.Net cellIcon, wifiIcon;
+    private TextView cellLabel, wifiLabel;
+    private Glyphs.ThemeBtn themeBtn;
+    private LinearLayout playerBox;
+    private Glyphs.Media playBtn, nextBtn;
+    private MediaCtl media;
+    private TextClock date, time;
+    private NetStatus net;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private int tick;
+    /** Опрос сети раз в 2 с; при «поиске» — тик 500 мс для мигания. */
+    private final Runnable netTick = new Runnable() {
+        @Override public void run() {
+            if (tick % 4 == 0 && net.refresh()) {
+                cellIcon.set(net.cell, net.cellLevel);
+                wifiIcon.set(net.wifi, net.wifiLevel);
+                cellLabel.setText(net.cell == NetStatus.OFF ? "" : net.cell == NetStatus.SEARCH ? "поиск" : net.cellType);
+                wifiLabel.setText(net.wifi == NetStatus.OFF ? "" : net.wifi == NetStatus.SEARCH ? "поиск" : net.wifiBand);
+            }
+            boolean searching = net.cell == NetStatus.SEARCH || net.wifi == NetStatus.SEARCH;
+            if (searching) {
+                boolean on = tick % 2 == 0;
+                cellIcon.blink(on);
+                wifiIcon.blink(on);
+                tick++;
+                ui.postDelayed(this, 500);
+            } else {
+                tick = 4;                 // следующий тик — сразу опрос
+                ui.postDelayed(this, 2000);
+            }
+        }
+    };
+    private final Runnable onRepo = this::renderFavs;
+    private float dp;
+
+    static void ensureRunning(android.content.Context c) {
+        try { c.startService(new Intent(c, DockService.class)); }
+        catch (RuntimeException e) { Log.w(Hidden.TAG, "Не удалось запустить док", e); }
+    }
+
+    /** Лаунчер сообщает, показана ли главная (тогда «Домой» рисуется сеткой) и включён ли режим настройки. */
+    static void setOnDashboard(boolean onDashboard, boolean editing) {
+        if (sInstance != null && sInstance.home != null) { sInstance.home.showGrid(onDashboard); sInstance.home.setEditing(editing); }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        // Аварийный режим (CrashGuard): панель не поднимаем, даже если система перезапускает службу (START_STICKY).
+        if (CrashGuard.isSafeMode(this)) { safe = true; stopSelf(); return; }
+        sInstance = this;
+        dp = getResources().getDisplayMetrics().density;
+        Theme.update(this);
+        dockDark = Theme.dark;
+        wm = getSystemService(WindowManager.class);
+        repo = AppRepo.get(this);
+        net = new NetStatus(this);
+        addDock();
+        Hidden.systemBars(this, hideSystemBars(this));
+        // Старая панель SystemUI: оверлей из assets ставится и включается при первом запуске (дальше — по настройке).
+        NavHide.ensure(this);
+        android.content.IntentFilter tf = new android.content.IntentFilter(Intent.ACTION_TIME_TICK);
+        tf.addAction(Intent.ACTION_TIME_CHANGED);
+        tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        registerReceiver(timeRx, tf);
+        ThemeAuto.evaluate(this);
+        media = new MediaCtl(this, this::showMedia);
+        media.start();
+        media.maybeResume();
+        ui.post(netTick);
+        repo.addListener(onRepo);
+        Theme.addListener(onTheme);
+        repo.ensureLoaded();
+    }
+
+    private boolean safe;
+
+    @Override public int onStartCommand(Intent i, int f, int id) { return safe ? START_NOT_STICKY : START_STICKY; }
+    @Override public IBinder onBind(Intent i) { return null; }
+
+    @Override
+    public void onDestroy() {
+        if (safe) { super.onDestroy(); return; }
+        repo.removeListener(onRepo);
+        Theme.removeListener(onTheme);
+        try { unregisterReceiver(timeRx); } catch (RuntimeException ignored) { }
+        if (media != null) media.stop();
+        appArea.release();
+        if (dock != null) try { wm.removeView(dock); } catch (RuntimeException ignored) { }
+        if (spacer != null) try { wm.removeView(spacer); } catch (RuntimeException ignored) { }
+        ui.removeCallbacks(netTick);
+        sInstance = null;
+        super.onDestroy();
+    }
+
+    private int px(float v) { return Math.round(v * dp); }
+
+    static final String K_HIDE_BARS = "hide_system_bars";
+
+    /** Режим темы сменился в настройках — обновить значок кнопки (луна/солнце/«A»). */
+    static void refreshThemeButton() {
+        if (sInstance != null && sInstance.themeBtn != null) sInstance.themeBtn.invalidate();
+    }
+
+    static boolean hideSystemBars(android.content.Context c) { return AppRepo.get(c).prefs.getBoolean(K_HIDE_BARS, true); }
+
+    /** Переключатель из настроек: применяет сразу (флаги держит процесс дока). */
+    static void setHideSystemBars(android.content.Context c, boolean hide) {
+        AppRepo.get(c).save(AppRepo.get(c).prefs.edit().putBoolean(K_HIDE_BARS, hide));
+        Hidden.systemBars(sInstance != null ? sInstance : c, hide);
+    }
+
+    private TextView netLabel() {
+        TextView t = new TextView(this);
+        t.setTextSize(11);
+        t.setTextColor(Theme.DIM);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setIncludeFontPadding(false);
+        return t;
+    }
+
+    private LinearLayout netColumn(View icon, TextView label) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        c.addView(icon, new LinearLayout.LayoutParams(px(30), px(26)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.topMargin = px(3);
+        c.addView(label, lp);
+        return c;
+    }
+
+    /** Смена дня/ночи: перекрасить док. */
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration nc) {
+        super.onConfigurationChanged(nc);
+        // Своё состояние: Theme общая на процесс, её мог уже обновить лаунчер.
+        boolean d = Theme.isNight(nc);
+        if (d != dockDark) { dockDark = d; Theme.update(this); recolor(); }
+    }
+
+    private boolean dockDark = true;
+    private final Runnable onTheme = this::recolor;
+
+    private void recolor() {
+        if (dock == null) return;
+        dock.setBackgroundColor(Theme.PANEL);
+        date.setTextColor(Theme.DIM);
+        time.setTextColor(Theme.FG);
+        home.invalidate();
+        themeBtn.invalidate();
+        playBtn.invalidate();
+        nextBtn.invalidate();
+        cellIcon.invalidate();
+        wifiIcon.invalidate();
+        cellLabel.setTextColor(Theme.DIM);
+        wifiLabel.setTextColor(Theme.DIM);
+    }
+
+    /** Нажатие — светлая/тёмная; удержание — автоматически по времени суток. */
+    private void toggleTheme() {
+        Theme.setMode(this, Theme.dark ? Theme.LIGHT : Theme.DARK);
+        themeBtn.invalidate();
+    }
+
+    private void autoTheme() {
+        themeBtn.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        Theme.setMode(this, Theme.AUTO);
+        themeBtn.invalidate();
+        Toast.makeText(this, "Тема по расписанию: светлая " + ThemeAuto.hhmm(ThemeAuto.start(this)) + "–" + ThemeAuto.hhmm(ThemeAuto.end(this))
+                + (ThemeAuto.sunAuto(this) ? " (по восходу и закату)" : ""), Toast.LENGTH_LONG).show();
+    }
+
+    /** Раз в минуту и при смене времени/пояса — расписание темы (только в режиме «авто», дёшево). */
+    private final android.content.BroadcastReceiver timeRx = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context c, Intent i) {
+            ThemeAuto.evaluate(DockService.this);
+            if (themeBtn != null) themeBtn.invalidate();
+        }
+    };
+
+    // ---------------------------------------------------------------- шторка по жесту дока
+
+    private long shadeOpenedAt;
+
+    /** Свайп вниз по доку: системная шторка; по её закрытии жест сверху экрана снова заблокирован. */
+    private void openShade() {
+        boolean keep = hideSystemBars(this);
+        Hidden.openShade(this, keep);
+        if (!keep) return;
+        // Док выше шторки в системном порядке окон и закрыл бы её левый край — прячем на время,
+        // но не раньше, чем шторка начнёт выезжать (иначе на её месте мелькает пустая полоса).
+        shadeOpenedAt = System.currentTimeMillis();
+        ui.removeCallbacks(shadeWatch);
+        ui.postDelayed(() -> setDockShown(false), 180);
+        ui.postDelayed(shadeWatch, 400);
+    }
+
+    private void setDockShown(boolean on) {
+        if (dock == null) return;
+        boolean now = dock.getVisibility() == View.VISIBLE && dock.getAlpha() > 0.5f;
+        if (now == on) return;
+        dock.animate().cancel();
+        if (on) { dock.setVisibility(View.VISIBLE); dock.animate().alpha(1f).setDuration(120).start(); }
+        else dock.animate().alpha(0f).setDuration(100).withEndAction(() -> dock.setVisibility(View.INVISIBLE)).start();
+    }
+
+    /**
+     * Опрос состояния шторки (журнал событий 27500/27501, в фоне, раз в 250 мс). Док возвращается сразу, как только
+     * шторка закрыта; блокировка жеста сверху — только через 1,2 с без повторного открытия (редактор плиток
+     * кратко «закрывает» шторку посреди работы).
+     */
+    private final Runnable shadeWatch = new Runnable() {
+        @Override public void run() {
+            final long since = shadeOpenedAt;
+            repo.bg.execute(() -> {
+                long age = Hidden.shadeHiddenFor(since);   // -1 — открыта (или ещё нет событий)
+                boolean timeout = System.currentTimeMillis() - since > 10 * 60_000L;
+                ui.post(() -> {
+                    if (since != shadeOpenedAt) return;
+                    if (timeout || age > 1200) {
+                        Hidden.systemBars(DockService.this, hideSystemBars(DockService.this));
+                        setDockShown(true);
+                        return;
+                    }
+                    if (age >= 0) setDockShown(true);
+                    else if (System.currentTimeMillis() - since > 400) setDockShown(false);
+                    ui.postDelayed(shadeWatch, 250);
+                });
+            });
+        }
+    };
+
+    /** Корневой вид дока: свайп вверх — открытые приложения, свайп вниз — шторка уведомлений. */
+    private final class DockRoot extends LinearLayout {
+        private final int trigger = px(70);
+        private float x0, y0;
+        private boolean fired;
+
+        DockRoot() { super(DockService.this); }
+
+        @Override
+        public boolean onInterceptTouchEvent(android.view.MotionEvent e) { return check(e); }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent e) { check(e); return true; }
+
+        private boolean check(android.view.MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    x0 = e.getRawX(); y0 = e.getRawY(); fired = false;
+                    return false;
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    float dy = y0 - e.getRawY(), dx = Math.abs(e.getRawX() - x0);
+                    if (!fired && Math.abs(dy) > trigger && Math.abs(dy) > dx * 1.5f) {
+                        fired = true;
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+                        if (dy > 0) RecentsActivity.open(DockService.this); else openShade();
+                    }
+                    return fired;
+                }
+                default:
+                    return fired;
+            }
+        }
+    }
+
+    private void addDock() {
+        LinearLayout p = new DockRoot();
+        p.setOrientation(LinearLayout.VERTICAL);
+        p.setGravity(Gravity.CENTER_HORIZONTAL);
+        p.setBackgroundColor(Theme.PANEL);
+        p.setPadding(px(6), px(12), px(6), px(8));
+
+        date = new TextClock(this);
+        date.setFormat24Hour("dd.MM");
+        date.setFormat12Hour("dd.MM");
+        date.setTextColor(Theme.DIM);
+        date.setTextSize(18);
+        date.setGravity(Gravity.CENTER);
+        date.setMaxLines(1);
+        p.addView(date, new LinearLayout.LayoutParams(-1, -2));
+
+        time = new TextClock(this);
+        time.setFormat24Hour("HH:mm");
+        time.setFormat12Hour("HH:mm");
+        time.setTextColor(Theme.FG);
+        time.setTypeface(Typeface.DEFAULT_BOLD);
+        time.setGravity(Gravity.CENTER);
+        time.setMaxLines(1);
+        // 28sp в 96dp может не влезть — ужимается автоматически, но не меньше 20sp.
+        time.setAutoSizeTextTypeUniformWithConfiguration(20, 28, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        p.addView(time, new LinearLayout.LayoutParams(-1, px(40)));
+
+        // Значки сети, под ними подписи: тип мобильной сети (LTE, 3G…) и диапазон Wi-Fi.
+        LinearLayout status = new LinearLayout(this);
+        status.setOrientation(LinearLayout.HORIZONTAL);
+        status.setGravity(Gravity.CENTER_HORIZONTAL);
+        cellIcon = new Glyphs.Net(this, false);
+        wifiIcon = new Glyphs.Net(this, true);
+        cellLabel = netLabel();
+        wifiLabel = netLabel();
+        status.addView(netColumn(cellIcon, cellLabel), new LinearLayout.LayoutParams(0, -2, 1f));
+        status.addView(netColumn(wifiIcon, wifiLabel), new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = px(6);
+        p.addView(status, slp);
+
+        favBox = new LinearLayout(this);
+        favBox.setOrientation(LinearLayout.VERTICAL);
+        favBox.setGravity(Gravity.CENTER_VERTICAL);
+        favBox.setPadding(0, px(8), 0, px(8));
+        // Пересборка — после раскладки: дочерние виды, добавленные посреди layout, не раскладываются (пустая панель).
+        favBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (b - t != ob - ot) favBox.post(this::renderFavs); });
+        p.addView(favBox, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Мини-плеер: появляется, когда есть плеер (играет или на паузе). Удержание — открыть плеер.
+        playerBox = new LinearLayout(this);
+        playerBox.setOrientation(LinearLayout.HORIZONTAL);
+        playerBox.setGravity(Gravity.CENTER);
+        playBtn = new Glyphs.Media(this, Glyphs.Media.PLAY);
+        nextBtn = new Glyphs.Media(this, Glyphs.Media.NEXT);
+        playBtn.setOnClickListener(v -> { media.playPause(); v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); });
+        nextBtn.setOnClickListener(v -> { media.next(); v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); });
+        playBtn.setOnLongClickListener(v -> { media.open(); return true; });
+        nextBtn.setOnLongClickListener(v -> { media.open(); return true; });
+        playerBox.addView(playBtn, new LinearLayout.LayoutParams(0, px(48), 1f));
+        playerBox.addView(nextBtn, new LinearLayout.LayoutParams(0, px(48), 1f));
+        playerBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+        plp.bottomMargin = px(6);
+        p.addView(playerBox, plp);
+
+        themeBtn = new Glyphs.ThemeBtn(this);
+        themeBtn.setOnClickListener(v -> toggleTheme());
+        themeBtn.setOnLongClickListener(v -> { autoTheme(); return true; });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(px(48), px(44));
+        tlp.bottomMargin = px(4);
+        p.addView(themeBtn, tlp);
+
+        home = new Glyphs.Home(this);
+        home.setOnClickListener(v -> onHome());
+        home.setOnLongClickListener(v -> { onHomeLong(); return true; });
+        p.addView(home, new LinearLayout.LayoutParams(px(56), px(56)));
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                px(WIDTH_DP), WindowManager.LayoutParams.MATCH_PARENT,
+                TYPE_NAVIGATION_BAR_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.OPAQUE);
+        lp.gravity = Gravity.LEFT | Gravity.TOP;
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        lp.setTitle("TboxDock");
+
+        dock = p;
+        try { wm.addView(dock, lp); }
+        catch (RuntimeException e) { Log.e(Hidden.TAG, "Окно дока не добавлено", e); dock = null; }
+
+        // Место под док: область приложений сдвигается правее дока (работает и для полноэкранных приложений).
+        // Окно-распорка с отступами навигационной панели — только запасной вариант: вместе со сдвигом области
+        // оно давало артефакт — сжатую копию дока справа от него во время анимации системных панелей.
+        if (dock != null && !appArea.apply(this, px(WIDTH_DP))) addSpacer();
+    }
+
+    private void addSpacer() {
+        WindowManager.LayoutParams sp = new WindowManager.LayoutParams(
+                px(WIDTH_DP), WindowManager.LayoutParams.MATCH_PARENT,
+                TYPE_NAVIGATION_BAR_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSPARENT);
+        sp.gravity = Gravity.LEFT | Gravity.TOP;
+        sp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        sp.setTitle("TboxDockInsets");
+        Hidden.provideLeftInsets(sp, px(WIDTH_DP));
+        spacer = new View(this);
+        try { wm.addView(spacer, sp); }
+        catch (RuntimeException e) { Log.e(Hidden.TAG, "Окно-распорка не добавлено", e); spacer = null; }
+    }
+
+    private final Hidden.AppArea appArea = new Hidden.AppArea();
+
+    /** @hide WindowManager.LayoutParams.TYPE_NAVIGATION_BAR_PANEL = FIRST_SYSTEM_WINDOW + 24. */
+    private static final int TYPE_NAVIGATION_BAR_PANEL = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 24;
+
+    private void renderFavs() {
+        if (favBox == null) return;
+        int h = favBox.getHeight() - favBox.getPaddingTop() - favBox.getPaddingBottom();
+        if (h <= 0) { favBox.post(this::renderFavs); return; }
+        List<String> favs = repo.favs();
+        int max = repo.favMax();
+        // Шаг ячеек считаем от настроенного числа мест (а не от занятых) — расстояние одинаковое и предсказуемое.
+        // Значок не больше 52dp, между значками не меньше 22dp — чтобы на ходу не задеть соседний.
+        int slot = Math.min(px(96), h / max);
+        int icon = Math.max(px(36), Math.min(px(52), slot - px(22)));
+        // Не пересобираем избранное, если оно не изменилось (иначе док мигает при каждом обновлении списка).
+        StringBuilder sig = new StringBuilder().append(max).append('/').append(slot).append(':');
+        for (String k : favs) { AppRepo.App a = repo.byKey.get(k); sig.append(k).append(a != null && a.icon != null ? '+' : '-').append('|'); }
+        if (sig.toString().equals(favsShown)) return;
+        boolean first = favsShown == null;
+        favsShown = sig.toString();
+        favBox.removeAllViews();
+        if (!first) { favBox.setAlpha(0f); favBox.animate().alpha(1f).setDuration(200).start(); }
+        // Только реальные избранные; группа стоит по центру панели по вертикали.
+        for (int i = 0; i < favs.size() && i < max; i++) {
+            final AppRepo.App a = repo.byKey.get(favs.get(i));
+            if (a == null) continue;
+            FrameLayout cell = new FrameLayout(this);
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            if (a.icon != null) iv.setImageBitmap(a.icon);
+            iv.setContentDescription(a.label);
+            cell.addView(iv, new FrameLayout.LayoutParams(icon, icon, Gravity.CENTER));
+            // Касание — по всей ячейке (крупная цель), но соседние ячейки не перекрываются.
+            cell.setOnClickListener(v -> launch(a));
+            cell.setOnLongClickListener(v -> { favMenu(a); return true; });
+            favBox.addView(cell, new LinearLayout.LayoutParams(-1, slot));
+        }
+    }
+
+    /** Состояние плеера сменилось (или настройка мини-плеера). */
+    private void showMedia(android.media.session.MediaController c) {
+        if (playerBox == null) return;
+        boolean show = c != null && MediaCtl.barEnabled(this);
+        int vis = show ? View.VISIBLE : View.GONE;
+        if (playerBox.getVisibility() != vis) playerBox.setVisibility(vis);
+        if (!show) return;
+        playBtn.set(MediaCtl.isPlaying(c) ? Glyphs.Media.PAUSE : Glyphs.Media.PLAY);
+        android.media.session.PlaybackState s = c.getPlaybackState();
+        boolean canNext = s == null || (s.getActions() & android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT) != 0;
+        nextBtn.setAlpha(canNext ? 1f : 0.35f);
+        nextBtn.setEnabled(canNext);
+    }
+
+    /** Переключатель «Мини-плеер на панели» из настроек. */
+    static void refreshMedia() {
+        if (sInstance != null && sInstance.media != null) sInstance.showMedia(sInstance.media.current());
+    }
+
+    // ---------------------------------------------------------------- действия
+
+    /** Долгое нажатие «Домой»: режим настройки зон главной. */
+    private void onHomeLong() {
+        home.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        if (MainActivity.isOnTop()) MainActivity.editFromDock();
+        else {
+            onHome();
+            home.postDelayed(MainActivity::editFromDock, 350);
+        }
+    }
+
+    private String favsShown;
+
+    private void onHome() {
+        if (MainActivity.isOnTop()) MainActivity.toggleFromDock();
+        else {
+            Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                    .setClass(this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try { startActivity(i); } catch (RuntimeException e) { Log.w(Hidden.TAG, "home", e); }
+        }
+    }
+
+    private void launch(AppRepo.App a) {
+        try {
+            Hidden.startOnDefaultDisplay(this, new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.cn)
+                    .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, "Не удалось открыть", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void favMenu(final AppRepo.App a) {
+        final List<String> favs = repo.favs();
+        final int idx = favs.indexOf(a.key);
+        final List<String> items = new ArrayList<>();
+        items.add("Убрать из избранного");
+        if (idx > 0) items.add("Выше");
+        if (idx >= 0 && idx < favs.size() - 1) items.add("Ниже");
+        items.add("О приложении");
+        final String[] arr = items.toArray(new String[0]);
+        AlertDialog d = new AlertDialog.Builder(this, Theme.dialog())
+                .setTitle(a.label)
+                .setItems(arr, (dlg, w) -> {
+                    switch (arr[w]) {
+                        case "Убрать из избранного": favs.remove(a.key); break;
+                        case "Выше": Collections.swap(favs, idx, idx - 1); break;
+                        case "Ниже": Collections.swap(favs, idx, idx + 1); break;
+                        default:
+                            try {
+                                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", a.pkg, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            } catch (RuntimeException ignored) { }
+                            return;
+                    }
+                    repo.setFavs(favs);
+                })
+                .create();
+        if (d.getWindow() != null) d.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+        d.show();
+    }
+}

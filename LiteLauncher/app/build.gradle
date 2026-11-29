@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+
+// Платформенный ключ AOSP (создаётся tools/make_platform_keystore.sh). Прошивка бокса подписана им же,
+// поэтому приложение получает системный uid (sharedUserId android.uid.system).
+def platformKs = rootProject.file('keys/platform.jks')
+if (!platformKs.exists()) {
+    throw new GradleException("Нет keys/platform.jks — запустите tools/make_platform_keystore.sh")
+}
+
+android {
+    namespace 'ru.tbox.lite'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'ru.tbox.lite'
+        minSdk 30
+        targetSdk 33
+        versionCode 5
+        versionName '1.2'
+    }
+    signingConfigs {
+        platform {
+            storeFile platformKs
+            storePassword 'android'
+            keyAlias 'platform'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.platform }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.platform
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError false; checkReleaseBuilds false }
+}
