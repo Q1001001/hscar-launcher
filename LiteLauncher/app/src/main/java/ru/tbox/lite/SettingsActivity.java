@@ -597,8 +597,6 @@ public class SettingsActivity extends Activity {
         });
         barsCard.addView(nav);
         page.addView(barsCard, cardLp());
-
-        buildSecurity();
     }
 
     // ---------------------------------------------------------------- режим бокса (машина / отладка)
@@ -608,7 +606,10 @@ public class SettingsActivity extends Activity {
                 "adb по USB при этом не работает: установщик HSCar и управление с компьютера (scrcpy) недоступны.\n\n" +
                 "«Отладка» — бокс подключается к компьютеру как обычное Android-устройство с adb. Магнитола его не видит.\n\n" +
                 "Режим переключает штатный скрипт прошивки при загрузке, поэтому нужна перезагрузка. " +
-                "В режиме «Машина» прошивка закрепляет частоты процессора: малые ядра 1,6 ГГц, большие 1,8 ГГц.");
+                "В режиме «Машина» прошивка закрепляет частоты процессора (их можно вернуть в «Производительности»).\n\n" +
+                "Безопасность: в режиме «Отладка» любой, кто подключит кабель, получает полный доступ (root) к боксу — на сервисе, " +
+                "на мойке, после кражи. В режиме «Машина» adb по USB нет. Поэтому в машине держите «Машину», а «Отладку» включайте " +
+                "только для установки и обновления HSCar.");
         final boolean car = BoxMode.carSelected();
         Boolean running = BoxMode.carRunning();
         LinearLayout seg = new LinearLayout(this);
@@ -654,44 +655,6 @@ public class SettingsActivity extends Activity {
         if (err != null) android.widget.Toast.makeText(this, "Не удалось: " + err, android.widget.Toast.LENGTH_LONG).show();
         showSection(S_SYSTEM);
         return err == null;
-    }
-
-    // ---------------------------------------------------------------- безопасность
-
-    static boolean adbEnabled(android.content.Context c) {
-        return android.provider.Settings.Global.getInt(c.getContentResolver(), android.provider.Settings.Global.ADB_ENABLED, 0) == 1;
-    }
-
-    private void buildSecurity() {
-        header("Безопасность", "На этом боксе отладка по USB даёт полный доступ (root) любому, кто подключит кабель — на сервисе, на мойке, после кражи.\n\n" +
-                "Она нужна только для установщика HSCar и управления с компьютера (scrcpy). В обычной поездке её лучше выключить, перед обновлением HSCar — включить здесь же.");
-        LinearLayout c = card();
-        final Switch adb = sw("Отладка по USB (adb)", adbEnabled(this), null, true);
-        adb.setOnCheckedChangeListener((b, on) -> {
-            if (on) { setAdb(true); return; }
-            new android.app.AlertDialog.Builder(this, Theme.dialog())
-                    .setTitle("Выключить отладку по USB?")
-                    .setMessage("На этом боксе отладка по USB даёт полный доступ (root) любому, кто подключит кабель — " +
-                            "например, на сервисе или после кражи. После выключения перестанут работать установщик HSCar " +
-                            "и управление с компьютера (scrcpy). Перед обновлением HSCar включите отладку здесь же.")
-                    .setPositiveButton("Выключить", (d, w) -> setAdb(false))
-                    .setNegativeButton("Отмена", (d, w) -> b.setChecked(true))
-                    .setOnCancelListener(d -> b.setChecked(true))
-                    .show();
-        });
-        c.addView(adb);
-        page.addView(c, cardLp());
-        note(adbEnabled(this) ? "Включена: выключите после установки и обновления" : "Выключена: включите перед обновлением HSCar");
-    }
-
-    private void setAdb(boolean on) {
-        try {
-            android.provider.Settings.Global.putInt(getContentResolver(), android.provider.Settings.Global.ADB_ENABLED, on ? 1 : 0);
-            android.util.Log.i(Hidden.TAG, "отладка по USB: " + (on ? "включена" : "выключена"));
-        } catch (RuntimeException e) {
-            android.widget.Toast.makeText(this, "Не удалось: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
-        }
-        ui.postDelayed(() -> showSection(S_SYSTEM), 500);
     }
 
     // ---------------------------------------------------------------- лаунчер по умолчанию
