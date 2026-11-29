@@ -159,6 +159,13 @@ public class SettingsActivity extends Activity {
         }
         page.addView(seg);
         buildSchedule();
+
+        header("Обои", "Системные обои в стиле экрана загрузки HSCar: тёмные или светлые, меняются вместе с темой. " +
+                "Сам лаунчер обои не показывает — они видны на экранах настройки виджетов и в полупрозрачных окнах других " +
+                "приложений, где раньше проступали обои прошивки. Если выключить — вернутся обои прошивки.");
+        LinearLayout wc = card();
+        wc.addView(sw("Обои в стиле HSCar", Wallpaper.enabled(this), (b, on) -> Wallpaper.setEnabled(this, on), true));
+        page.addView(wc, cardLp());
     }
 
     // ================================================================ Цвета

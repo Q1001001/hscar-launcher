@@ -111,6 +111,8 @@ public class DockService extends Service {
         media = new MediaCtl(this, this::showMedia);
         media.start();
         media.maybeResume();
+        final boolean wpDark = dockDark;
+        repo.bg.execute(() -> Wallpaper.sync(DockService.this, wpDark));   // обои под тему (только если ещё не стоят)
         // Частоты процессора в режиме «Машина» (скрипт прошивки закрепляет их при загрузке): сразу после загрузки — с паузой.
         long freqDelay = android.os.SystemClock.elapsedRealtime() < 3 * 60_000L ? 30_000L : 500L;
         ui.postDelayed(() -> repo.bg.execute(() -> PerfCtl.applyCarFreq(DockService.this)), freqDelay);
@@ -184,7 +186,7 @@ public class DockService extends Service {
         super.onConfigurationChanged(nc);
         // Своё состояние: Theme общая на процесс, её мог уже обновить лаунчер.
         boolean d = Theme.isNight(nc);
-        if (d != dockDark) { dockDark = d; Theme.update(this); recolor(); }
+        if (d != dockDark) { dockDark = d; Theme.update(this); recolor(); repo.bg.execute(() -> Wallpaper.sync(this, d)); }
     }
 
     private boolean dockDark = true;

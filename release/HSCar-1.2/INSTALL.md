@@ -130,7 +130,7 @@
 | `extras/make_bootanim.py` | Генератор экрана загрузки (Python + Pillow) |
 
 SHA-256:
-- `HSCar-1.2.apk` — `950da8a1cc6f8fa7d22cb2fe3613c050c88a9c4d365f3c5eed634e5dd3a001ca`
+- `HSCar-1.2.apk` — `e6d033e69238bd7e0acf65991a442fd98f01139d7e7953f0690e014c73f334fa`
 - `Magisk-v31.1.apk` — `89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7`
 
 Ручная установка без установщика:
