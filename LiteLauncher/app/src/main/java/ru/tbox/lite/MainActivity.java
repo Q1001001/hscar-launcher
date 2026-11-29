@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Motion.enable();      // система возвращает процессу свой масштаб анимаций (0) при создании окон
         sResumed = true;
         tellDock();
         if (CrashGuard.isSafeMode(this)) showSafeModeDialog();
@@ -236,7 +237,7 @@ public class MainActivity extends Activity {
     private void showHome() {
         boolean was = inApps;
         inApps = false;
-        if (was) crossfade(appsView, dashboard); else { dashboard.setVisibility(View.VISIBLE); appsView.setVisibility(View.GONE); }
+        if (was) appsOut(); else { dashboard.setVisibility(View.VISIBLE); appsView.setVisibility(View.GONE); }
         tellDock();
     }
 
@@ -245,8 +246,33 @@ public class MainActivity extends Activity {
         inApps = true;
         page = 0;
         renderAppsPage();
-        crossfade(dashboard, appsView);
+        appsIn();
         tellDock();
+    }
+
+    /**
+     * Список приложений проявляется поверх главной с лёгким приближением, на аппаратном слое. Главную не анимируем:
+     * живые окна — SurfaceView, прозрачность родителя на них не действует; к тому же так дешевле.
+     */
+    private void appsIn() {
+        appsView.animate().cancel();
+        dashboard.setVisibility(View.VISIBLE);
+        appsView.setVisibility(View.VISIBLE);
+        appsView.setAlpha(0f);
+        appsView.setScaleX(0.97f); appsView.setScaleY(0.97f);
+        appsView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.SCREEN_MS).setInterpolator(Motion.EASE)
+                .withLayer().withEndAction(() -> { if (inApps) dashboard.setVisibility(View.GONE); }).start();
+    }
+
+    private void appsOut() {
+        appsView.animate().cancel();
+        dashboard.setVisibility(View.VISIBLE);
+        appsView.animate().alpha(0f).scaleX(0.97f).scaleY(0.97f).setDuration(Motion.SCREEN_MS - 40).setInterpolator(Motion.EASE)
+                .withLayer().withEndAction(() -> {
+                    if (inApps) return;
+                    appsView.setVisibility(View.GONE);
+                    appsView.setAlpha(1f); appsView.setScaleX(1f); appsView.setScaleY(1f);
+                }).start();
     }
 
     /** Мягкая смена экранов: входящий проявляется, уходящий гаснет. */
@@ -727,6 +753,8 @@ public class MainActivity extends Activity {
         for (int i = 0; i < pageViews.size(); i++) {
             View v = pageViews.get(i);
             boolean on = i == page;
+            v.animate().cancel();
+            v.setTranslationX(0f);
             v.setVisibility(on ? View.VISIBLE : View.GONE);
             if (on && animatePage) fadeIn(v);
         }
@@ -752,6 +780,7 @@ public class MainActivity extends Activity {
         cell.addView(tv, new LinearLayout.LayoutParams(-1, -2));
         cell.setOnClickListener(v -> launch(a));
         cell.setOnLongClickListener(v -> { showAppMenu(a); return true; });
+        Motion.press(cell);
         return cell;
     }
 
@@ -773,6 +802,7 @@ public class MainActivity extends Activity {
         tv.setPadding(px(2), px(4), px(2), 0);
         cell.addView(tv, new LinearLayout.LayoutParams(-1, -2));
         cell.setOnClickListener(v -> SettingsActivity.open(this));
+        Motion.press(cell);
         return cell;
     }
 
@@ -1195,15 +1225,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Страницы списка: свайп листает, нажатия уходят значкам. */
+    /**
+     * Страницы списка: страница едет за пальцем, соседняя выезжает рядом; по отпусканию — доводка с замедлением
+     * (или возврат, если сдвиг мал). Анимируется только translationX на аппаратном слое. Нажатия уходят значкам.
+     */
     private final class Pager extends FrameLayout {
-        private final int slop;
+        private final int slop, flingPx;
         private float downX, downY;
         private int lastW, lastH;
+        private boolean dragging;
+        private int nb = -1;                       // индекс соседней страницы, которая сейчас видна
+        private android.view.VelocityTracker vt;
 
         Pager(Context c) {
             super(c);
-            slop = ViewConfiguration.get(c).getScaledTouchSlop();
+            ViewConfiguration vc = ViewConfiguration.get(c);
+            slop = vc.getScaledTouchSlop();
+            flingPx = vc.getScaledMinimumFlingVelocity() * 6;
         }
 
         @Override
@@ -1214,7 +1252,8 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { downX = e.getX(); downY = e.getY(); }
+            track(e);
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { downX = e.getX(); downY = e.getY(); dragging = false; }
             else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
                 float dx = e.getX() - downX, dy = e.getY() - downY;
                 return Math.abs(dx) > slop * 2 && Math.abs(dx) > Math.abs(dy) * 1.5f;
@@ -1222,14 +1261,77 @@ public class MainActivity extends Activity {
             return false;
         }
 
+        private void track(MotionEvent e) {
+            if (vt == null) vt = android.view.VelocityTracker.obtain();
+            vt.addMovement(e);
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent e) {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { downX = e.getX(); downY = e.getY(); }
-            else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
-                float dx = e.getX() - downX;
-                if (Math.abs(dx) > getWidth() / 8f) showAppsPage(page + (dx < 0 ? 1 : -1));
+            track(e);
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX(); downY = e.getY(); dragging = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    drag(e.getX() - downX);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    float dx = e.getX() - downX;
+                    float vx = 0;
+                    if (vt != null) { vt.computeCurrentVelocity(1000); vx = vt.getXVelocity(); vt.recycle(); vt = null; }
+                    if (dragging) settle(dx, vx);
+                    dragging = false;
+                    return true;
+                }
+                default:
+                    return true;
             }
-            return true;
+        }
+
+        private View pageView(int i) { return i >= 0 && i < pageViews.size() ? pageViews.get(i) : null; }
+
+        private void drag(float dx) {
+            View cur = pageView(page);
+            if (cur == null || getWidth() == 0) return;
+            if (!dragging) { dragging = true; cur.animate().cancel(); }
+            int want = page + (dx < 0 ? 1 : -1);
+            View n = pageView(want);
+            if (nb != want) {                      // сменилось направление — убрать прежнюю соседку
+                View old = pageView(nb);
+                if (old != null) { old.animate().cancel(); old.setVisibility(View.GONE); old.setTranslationX(0f); }
+                nb = n != null ? want : -1;
+                if (n != null) { n.animate().cancel(); n.setVisibility(View.VISIBLE); }
+            }
+            if (n == null) { cur.setTranslationX(dx * 0.3f); return; }   // край списка — «резинка»
+            cur.setTranslationX(dx);
+            n.setTranslationX(dx + (dx < 0 ? getWidth() : -getWidth()));
+        }
+
+        private void settle(float dx, float vx) {
+            final View cur = pageView(page), n = pageView(nb);
+            final int w = getWidth();
+            boolean go = n != null && (Math.abs(dx) > w / 5f || (Math.abs(vx) > flingPx && Math.signum(vx) == Math.signum(dx)));
+            if (cur == null) return;
+            if (go) {
+                final int target = nb;
+                float dir = dx < 0 ? -1 : 1;
+                cur.animate().translationX(dir * w).setDuration(Motion.PAGE_MS).setInterpolator(Motion.EASE).withLayer()
+                        .withEndAction(() -> { cur.setVisibility(View.GONE); cur.setTranslationX(0f); }).start();
+                n.animate().translationX(0f).setDuration(Motion.PAGE_MS).setInterpolator(Motion.EASE).withLayer().start();
+                page = target;
+                nb = -1;
+                renderDots();
+            } else {
+                cur.animate().translationX(0f).setDuration(Motion.PAGE_MS - 40).setInterpolator(Motion.EASE).withLayer().start();
+                if (n != null) {
+                    float off = dx < 0 ? w : -w;
+                    n.animate().translationX(off).setDuration(Motion.PAGE_MS - 40).setInterpolator(Motion.EASE).withLayer()
+                            .withEndAction(() -> { n.setVisibility(View.GONE); n.setTranslationX(0f); }).start();
+                }
+                nb = -1;
+            }
         }
     }
 }

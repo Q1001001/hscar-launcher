@@ -145,6 +145,7 @@ public class RecentsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        Motion.enable();
         load();
     }
 

@@ -8,5 +8,6 @@ public class HSCarApp extends Application {
     public void onCreate() {
         super.onCreate();
         CrashGuard.install(this);
+        Motion.enable();
     }
 }

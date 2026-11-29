@@ -99,6 +99,7 @@ public class DockService extends Service {
         repo = AppRepo.get(this);
         net = new NetStatus(this);
         addDock();
+        Motion.enable();      // после создания окна система вернула процессу свой масштаб (0)
         Hidden.systemBars(this, hideSystemBars(this));
         // Старая панель SystemUI: оверлей из assets ставится и включается при первом запуске (дальше — по настройке).
         NavHide.ensure(this);
@@ -371,6 +372,8 @@ public class DockService extends Service {
         nextBtn.setOnClickListener(v -> { media.next(); v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); });
         playBtn.setOnLongClickListener(v -> { media.open(); return true; });
         nextBtn.setOnLongClickListener(v -> { media.open(); return true; });
+        Motion.press(playBtn, 0.85f);
+        Motion.press(nextBtn, 0.85f);
         playerBox.addView(playBtn, new LinearLayout.LayoutParams(0, px(48), 1f));
         playerBox.addView(nextBtn, new LinearLayout.LayoutParams(0, px(48), 1f));
         playerBox.setVisibility(View.GONE);
@@ -381,6 +384,7 @@ public class DockService extends Service {
         themeBtn = new Glyphs.ThemeBtn(this);
         themeBtn.setOnClickListener(v -> toggleTheme());
         themeBtn.setOnLongClickListener(v -> { autoTheme(); return true; });
+        Motion.press(themeBtn, 0.85f);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(px(48), px(44));
         tlp.bottomMargin = px(4);
         p.addView(themeBtn, tlp);
@@ -388,6 +392,7 @@ public class DockService extends Service {
         home = new Glyphs.Home(this);
         home.setOnClickListener(v -> onHome());
         home.setOnLongClickListener(v -> { onHomeLong(); return true; });
+        Motion.press(home, 0.88f);
         p.addView(home, new LinearLayout.LayoutParams(px(56), px(56)));
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -464,6 +469,7 @@ public class DockService extends Service {
             // Касание — по всей ячейке (крупная цель), но соседние ячейки не перекрываются.
             cell.setOnClickListener(v -> launch(a));
             cell.setOnLongClickListener(v -> { favMenu(a); return true; });
+            Motion.press(cell);
             favBox.addView(cell, new LinearLayout.LayoutParams(-1, slot));
         }
     }

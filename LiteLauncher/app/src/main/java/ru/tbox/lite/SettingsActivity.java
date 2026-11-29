@@ -106,7 +106,7 @@ public class SettingsActivity extends Activity {
     }
 
     @Override protected void onPause() { ui.removeCallbacks(statusTick); super.onPause(); }
-    @Override protected void onResume() { super.onResume(); if (sSection == S_PERF) ui.post(statusTick); }
+    @Override protected void onResume() { super.onResume(); Motion.enable(); if (sSection == S_PERF) ui.post(statusTick); }
 
     private void rebuild() { ui.removeCallbacks(statusTick); build(); }
 
@@ -135,8 +135,10 @@ public class SettingsActivity extends Activity {
             default: buildSys();
         }
         page = pageRoot;
+        pageRoot.animate().cancel();
         pageRoot.setAlpha(0f);
-        pageRoot.animate().alpha(1f).setDuration(160).start();
+        pageRoot.setTranslationY(px(10));
+        pageRoot.animate().alpha(1f).translationY(0f).setDuration(Motion.SCREEN_MS).setInterpolator(Motion.EASE).withLayer().start();
     }
 
     // ================================================================ Тема
@@ -885,6 +887,7 @@ public class SettingsActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setPadding(px(22), px(12), px(22), px(12));
         t.setBackground(round(on ? Theme.ACCENT : Theme.CARD, 24));
+        Motion.press(t, 0.95f);
         return t;
     }
 
