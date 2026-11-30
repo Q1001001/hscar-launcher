@@ -125,7 +125,7 @@ adb reboot
 
 1. Поставьте лаунчер (на подходящей прошивке):
 ```bash
-adb install -r HSCar-1.3.apk
+adb install -r HSCar-1.3.1.apk
 ```
 ```bash
 adb shell cmd package set-home-activity ru.tbox.lite/.MainActivity

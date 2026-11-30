@@ -66,6 +66,7 @@ public class RecentsActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        geometry = DockService.geometry(this);
         Hidden.edgeToEdge(this);
         Theme.update(this);
         dp = getResources().getDisplayMetrics().density;
@@ -161,12 +162,16 @@ public class RecentsActivity extends Activity {
         }
     }
 
-    /** Смена темы, пока экран открыт: перестроить (живых окон здесь нет). */
+    /** Смена темы или размера экрана, пока экран открыт: перестроить (живых окон здесь нет). */
     @Override
     public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
-        if (Theme.isNight(nc) != Theme.dark) { Theme.update(this); recreate(); }
+        boolean resized = !DockService.geometry(this).equals(geometry);
+        if (resized || Theme.isNight(nc) != Theme.dark) { Theme.update(this); recreate(); }
     }
+
+    /** Размер экрана и плотность при создании: прошивка меняет их на ходу под экран магнитолы. */
+    private String geometry;
 
     @Override
     protected void onDestroy() {

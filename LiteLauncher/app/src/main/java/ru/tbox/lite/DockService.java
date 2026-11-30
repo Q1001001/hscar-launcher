@@ -40,6 +40,7 @@ public class DockService extends Service {
     private AppRepo repo;
     private View dock, spacer;
     private LinearLayout favBox;
+    private FavScroll favScroll;
     private Glyphs.Home home;
     private Glyphs.Net cellIcon, wifiIcon;
     private TextView cellLabel, wifiLabel;
@@ -75,6 +76,10 @@ public class DockService extends Service {
     };
     private final Runnable onRepo = this::renderFavs;
     private float dp;
+    /** Последнее состояние «Домой» — чтобы восстановить его при перестройке дока. */
+    private static boolean lastOnDash, lastEditing;
+    /** Размер экрана и плотность, под которые построен док (прошивка меняет их под экран магнитолы). */
+    private String geometry;
 
     static void ensureRunning(android.content.Context c) {
         try { c.startService(new Intent(c, DockService.class)); }
@@ -83,6 +88,7 @@ public class DockService extends Service {
 
     /** Лаунчер сообщает, показана ли главная (тогда «Домой» рисуется сеткой) и включён ли режим настройки. */
     static void setOnDashboard(boolean onDashboard, boolean editing) {
+        lastOnDash = onDashboard; lastEditing = editing;
         if (sInstance != null && sInstance.home != null) { sInstance.home.showGrid(onDashboard); sInstance.home.setEditing(editing); }
     }
 
@@ -99,6 +105,7 @@ public class DockService extends Service {
         repo = AppRepo.get(this);
         net = new NetStatus(this);
         addDock();
+        geometry = geometry();
         Motion.enable();      // после создания окна система вернула процессу свой масштаб (0)
         Hidden.systemBars(this, hideSystemBars(this));
         // Старая панель SystemUI: оверлей из assets ставится и включается при первом запуске (дальше — по настройке).
@@ -153,6 +160,37 @@ public class DockService extends Service {
 
     private int px(float v) { return Math.round(v * dp); }
 
+    /** «1920x1080@202»: реальный размер экрана и плотность. */
+    private String geometry() { return geometry(this); }
+
+    static String geometry(android.content.Context c) {
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        // Через контекст приложения: в активности «реальный» размер — это область приложений (без дока).
+        c.getApplicationContext().getSystemService(android.hardware.display.DisplayManager.class)
+                .getDisplay(android.view.Display.DEFAULT_DISPLAY).getRealMetrics(dm);
+        return dm.widthPixels + "x" + dm.heightPixels + "@" + c.getResources().getConfiguration().densityDpi;
+    }
+
+    /**
+     * Размер экрана или плотность сменились на ходу (sdCarplaySvc подстраивает их под экран магнитолы):
+     * док построен в старых пикселях, а область приложений сдвинута по старой ширине — строим заново.
+     */
+    private void rebuildDock() {
+        appArea.release();
+        if (dock != null) try { wm.removeView(dock); } catch (RuntimeException ignored) { }
+        if (spacer != null) try { wm.removeView(spacer); } catch (RuntimeException ignored) { }
+        dock = null; spacer = null; favsShown = null;
+        dp = getResources().getDisplayMetrics().density;
+        addDock();
+        Motion.enable();
+        if (home != null) { home.showGrid(lastOnDash); home.setEditing(lastEditing); }
+        cellIcon.set(net.cell, net.cellLevel);
+        wifiIcon.set(net.wifi, net.wifiLevel);
+        cellLabel.setText(net.cell == NetStatus.OFF ? "" : net.cell == NetStatus.SEARCH ? "поиск" : net.cellType);
+        wifiLabel.setText(net.wifi == NetStatus.OFF ? "" : net.wifi == NetStatus.SEARCH ? "поиск" : net.wifiBand);
+        if (media != null) showMedia(media.current());
+    }
+
     static final String K_HIDE_BARS = "hide_system_bars";
 
     /** Режим темы сменился в настройках — обновить значок кнопки (луна/солнце/«A»). */
@@ -194,6 +232,12 @@ public class DockService extends Service {
     public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
         // Своё состояние: Theme общая на процесс, её мог уже обновить лаунчер.
+        String g = geometry();
+        if (dock != null && !g.equals(geometry)) {
+            DiagLog.i("экран: " + geometry + " → " + g + ", панель перестроена");
+            geometry = g;
+            rebuildDock();
+        }
         boolean d = Theme.isNight(nc);
         if (d != dockDark) {
             MediaCtl.holdPaused(this, "конфигурация");
@@ -299,7 +343,7 @@ public class DockService extends Service {
     private final class DockRoot extends LinearLayout {
         private final int trigger = px(70);
         private float x0, y0;
-        private boolean fired;
+        private boolean fired, inFavScroll;
 
         DockRoot() { super(DockService.this); }
 
@@ -309,12 +353,23 @@ public class DockService extends Service {
         @Override
         public boolean onTouchEvent(android.view.MotionEvent e) { check(e); return true; }
 
+        private boolean hit(View v, android.view.MotionEvent e) {
+            int[] at = new int[2];
+            v.getLocationOnScreen(at);
+            float x = e.getRawX(), y = e.getRawY();
+            return x >= at[0] && x < at[0] + v.getWidth() && y >= at[1] && y < at[1] + v.getHeight();
+        }
+
         private boolean check(android.view.MotionEvent e) {
             switch (e.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
                     x0 = e.getRawX(); y0 = e.getRawY(); fired = false;
+                    // Избранное не помещается — вертикальный свайп по нему прокручивает список, а не открывает
+                    // «Открытые приложения»/шторку (они остаются на часах, значках сети и нижних кнопках).
+                    inFavScroll = favScroll != null && favScroll.scrollable() && hit(favScroll, e);
                     return false;
                 case android.view.MotionEvent.ACTION_MOVE: {
+                    if (inFavScroll) return false;
                     float dy = y0 - e.getRawY(), dx = Math.abs(e.getRawX() - x0);
                     if (!fired && Math.abs(dy) > trigger && Math.abs(dy) > dx * 1.5f) {
                         fired = true;
@@ -374,9 +429,12 @@ public class DockService extends Service {
         favBox.setOrientation(LinearLayout.VERTICAL);
         favBox.setGravity(Gravity.CENTER_VERTICAL);
         favBox.setPadding(0, px(8), 0, px(8));
+        // Избранное прокручивается, если не помещается (маленький экран магнитолы); помещается — стоит по центру.
+        favScroll = new FavScroll();
+        favScroll.addView(favBox, new FrameLayout.LayoutParams(-1, -2));
         // Пересборка — после раскладки: дочерние виды, добавленные посреди layout, не раскладываются (пустая панель).
-        favBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (b - t != ob - ot) favBox.post(this::renderFavs); });
-        p.addView(favBox, new LinearLayout.LayoutParams(-1, 0, 1f));
+        favScroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (b - t != ob - ot) favScroll.post(this::renderFavs); });
+        p.addView(favScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         // Мини-плеер: появляется, когда есть плеер (играет или на паузе). Удержание — открыть плеер.
         playerBox = new LinearLayout(this);
@@ -455,15 +513,17 @@ public class DockService extends Service {
     private static final int TYPE_NAVIGATION_BAR_PANEL = WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW + 24;
 
     private void renderFavs() {
-        if (favBox == null) return;
-        int h = favBox.getHeight() - favBox.getPaddingTop() - favBox.getPaddingBottom();
-        if (h <= 0) { favBox.post(this::renderFavs); return; }
+        if (favBox == null || favScroll == null) return;
+        int h = favScroll.getHeight() - favBox.getPaddingTop() - favBox.getPaddingBottom();
+        if (h <= 0) { favScroll.post(this::renderFavs); return; }
         List<String> favs = repo.favs();
         int max = repo.favMax();
         // Шаг ячеек считаем от настроенного числа мест (а не от занятых) — расстояние одинаковое и предсказуемое.
         // Значок не больше 52dp, между значками не меньше 22dp — чтобы на ходу не задеть соседний.
-        int slot = Math.min(px(96), h / max);
-        int icon = Math.max(px(36), Math.min(px(52), slot - px(22)));
+        // Значок всегда ICON_DP (как кнопка списка приложений) — на маленьком экране не мельчает, чтобы попадать
+        // на ходу. Ячейка — от настроенного числа мест, но не меньше значка с зазором; не поместились — прокрутка.
+        int icon = px(ICON_DP);
+        int slot = Math.max(px(ICON_DP + 20), Math.min(px(96), h / max));
         // Не пересобираем избранное, если оно не изменилось (иначе док мигает при каждом обновлении списка).
         StringBuilder sig = new StringBuilder().append(max).append('/').append(slot).append(':');
         for (String k : favs) { AppRepo.App a = repo.byKey.get(k); sig.append(k).append(a != null && a.icon != null ? '+' : '-').append('|'); }
@@ -487,6 +547,66 @@ public class DockService extends Service {
             cell.setOnLongClickListener(v -> { favMenu(a); return true; });
             Motion.press(cell);
             favBox.addView(cell, new LinearLayout.LayoutParams(-1, slot));
+        }
+        favScroll.scrollTo(0, 0);
+    }
+
+    /** Значок избранного — в размер кнопки списка приложений (её окно 56dp, рисунок с полями). */
+    private static final int ICON_DP = 44;
+
+    /**
+     * Прокрутка избранного. Когда значки не помещаются, края списка затухают, а сверху/снизу появляется стрелка —
+     * в ту сторону, куда ещё можно листать.
+     */
+    private final class FavScroll extends android.widget.ScrollView {
+        private final android.graphics.Paint arrow = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+
+        FavScroll() {
+            super(DockService.this);
+            setFillViewport(true);                 // помещается — favBox растянут, значки по центру
+            setVerticalScrollBarEnabled(false);
+            setOverScrollMode(OVER_SCROLL_NEVER);
+            arrow.setStyle(android.graphics.Paint.Style.STROKE);
+            arrow.setStrokeWidth(px(2.5f));
+            arrow.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            arrow.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+        }
+
+        boolean scrollable() { return canScrollVertically(1) || canScrollVertically(-1); }
+
+        @Override protected void onScrollChanged(int l, int t, int ol, int ot) { super.onScrollChanged(l, t, ol, ot); invalidate(); }
+
+        private final android.graphics.Paint fade = new android.graphics.Paint();
+
+        @Override
+        protected void dispatchDraw(android.graphics.Canvas c) {
+            super.dispatchDraw(c);
+            // Край, за которым есть ещё значки: затухание в цвет панели и стрелка поверх (видна и на значке).
+            float cx = getWidth() / 2f, w = px(10), hh = px(5), top = getScrollY(), f = px(34);
+            float[] stops = { 0f, 0.4f, 1f };   // у края сплошная полоса под стрелку, дальше затухание
+            int solid = Theme.PANEL, clear = Theme.PANEL & 0x00FFFFFF;
+            arrow.setColor(Theme.ICON);
+            if (canScrollVertically(-1)) {
+                fade.setShader(new android.graphics.LinearGradient(0, top, 0, top + f, new int[]{ solid, solid, clear }, stops, android.graphics.Shader.TileMode.CLAMP));
+                c.drawRect(0, top, getWidth(), top + f, fade);
+                chevron(c, cx, top + px(7), w, -hh);
+            }
+            if (canScrollVertically(1)) {
+                float b = top + getHeight();
+                fade.setShader(new android.graphics.LinearGradient(0, b, 0, b - f, new int[]{ solid, solid, clear }, stops, android.graphics.Shader.TileMode.CLAMP));
+                c.drawRect(0, b - f, getWidth(), b, fade);
+                chevron(c, cx, b - px(7), w, hh);
+            }
+        }
+
+        /** Галочка ∧/∨ с центром в (cx, cy); dy < 0 — вверх. */
+        private void chevron(android.graphics.Canvas c, float cx, float cy, float w, float dy) {
+            path.reset();
+            path.moveTo(cx - w, cy - dy / 2);
+            path.lineTo(cx, cy + dy / 2);
+            path.lineTo(cx + w, cy - dy / 2);
+            c.drawPath(path, arrow);
         }
     }
 

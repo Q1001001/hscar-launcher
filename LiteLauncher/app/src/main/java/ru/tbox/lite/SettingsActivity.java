@@ -54,6 +54,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        geometry = DockService.geometry(this);
         Hidden.edgeToEdge(this);
         Theme.update(this);
         dp = getResources().getDisplayMetrics().density;
@@ -99,9 +100,13 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** Размер экрана и плотность при создании: прошивка меняет их на ходу под экран магнитолы. */
+    private String geometry;
+
     @Override
     public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
+        if (!DockService.geometry(this).equals(geometry)) { Theme.update(this); recreate(); return; }
         if (Theme.isNight(nc) != Theme.dark) { Theme.update(this); rebuild(); }
     }
 
@@ -857,7 +862,9 @@ public class SettingsActivity extends Activity {
     private TextView text(String s, float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(sp);
+        // Целое число пикселей: на низкой плотности (магнитола 800×480, 120 dpi) дробный размер шрифта
+        // меряется уже, чем рисуется, и TextView обрезал последнюю букву («Магнитола», «По расписанию»).
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, Math.round(sp * getResources().getDisplayMetrics().scaledDensity));
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;

@@ -1,4 +1,4 @@
-# HSCar Launcher 1.3 — установка
+# HSCar Launcher 1.3.1 — установка
 
 Установка делается с компьютера двойным щелчком по файлу. Командная строка не нужна.
 
@@ -13,7 +13,7 @@
 
 ## Установка
 
-1. Распакуйте архив `HSCar-1.3.zip` в любую папку.
+1. Распакуйте архив `HSCar-1.3.1.zip` в любую папку.
 2. Подключите бокс к компьютеру кабелем и дождитесь, пока он загрузится (появится его экран).
    Если HSCar уже стоит, сначала переключите бокс в режим «Отладка»: **HSCar → Система → Режим бокса** и перезагрузка — иначе компьютер бокс не увидит.
 3. Запустите установщик:
@@ -119,7 +119,7 @@
 
 | Файл | Назначение |
 |---|---|
-| `HSCar-1.3.apk` | Лаунчер (подпись — платформенный ключ AOSP, `android.uid.system`) |
+| `HSCar-1.3.1.apk` | Лаунчер (подпись — платформенный ключ AOSP, `android.uid.system`) |
 | `installer/install.sh` | Установщик для Mac/Linux (вызывается из `.command`) |
 | `installer/install.ps1` | Установщик для Windows (вызывается из `.bat`) |
 | `installer/payload/setup.sh` | Вся работа на боксе: этапы `check`, `app`, `magisk-prep`, `magisk-flash`, `boot-script`, `verify`, `uninstall`, `restore-boot` |
@@ -130,7 +130,7 @@
 | `extras/make_bootanim.py` | Генератор экрана загрузки (Python + Pillow) |
 
 SHA-256:
-- `HSCar-1.3.apk` — `be0ee3d9192b0df2ba294c795075923601b36e1f0e729f4efa50e5e1ff752989`
+- `HSCar-1.3.1.apk` — `93de4b19cedd0f7c5f0da5b5a071319f1bae95ff105c84f34c371f56351254ca`
 - `Magisk-v31.1.apk` — `89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7`
 
 Ручная установка без установщика:
@@ -138,7 +138,7 @@ SHA-256:
 adb push installer/payload/. /data/local/tmp/hscar/
 ```
 ```bash
-adb push HSCar-1.3.apk /data/local/tmp/hscar/HSCar.apk
+adb push HSCar-1.3.1.apk /data/local/tmp/hscar/HSCar.apk
 ```
 ```bash
 adb shell sh /data/local/tmp/hscar/setup.sh app

@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
     private final Runnable onRepo = this::refreshAll;
     /** Цвета изменены в настройках. */
     private final Runnable onTheme = this::applyTheme;
+    /** Размер экрана и плотность, под которые построена раскладка. */
+    private String geometry;
 
     // ---------------------------------------------------------------- связь с доком
 
@@ -110,6 +112,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (!HSCarApp.unlocked(this)) { showBootSplash(); return; }
+        geometry = DockService.geometry(this);
         Hidden.edgeToEdge(this);
         Theme.update(this);
         lastUiNight = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
@@ -502,6 +505,16 @@ public class MainActivity extends Activity {
     public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
         if (gated) return;
+        // Прошивка подстраивает размер экрана и плотность под магнитолу (sdCarplaySvc) — уже после запуска лаунчера.
+        // Раскладка зон, сетки и размеры в пикселях посчитаны под старый экран: пересоздаём экран целиком.
+        String g = DockService.geometry(this);
+        if (!g.equals(geometry)) {
+            DiagLog.i("главная: экран " + geometry + " → " + g + ", пересоздаётся");
+            geometry = g;
+            Theme.update(this);
+            recreate();
+            return;
+        }
         int n = nc.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         if (lastUiNight != -1 && n != lastUiNight) {
             Theme.update(this);
