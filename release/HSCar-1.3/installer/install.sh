@@ -45,9 +45,13 @@ sh_() { "$ADB" shell "$@" | tr -d '\r'; return ${PIPESTATUS[0]}; }
 step "Подключение к боксу"
 echo "  Соедините бокс с компьютером USB-кабелем (бокс питается от этого же кабеля)."
 "$ADB" start-server >/dev/null 2>&1
+# Бокс — устройство, подключённое по USB (или ANDROID_SERIAL): к adb могут быть подключены и другие
+# устройства по сети (телевизор и т. п.), и тогда команды без -s отказываются работать.
 for i in $(seq 1 90); do
-  st=$("$ADB" get-state 2>&1 | tr -d '\r')
-  [ "$st" = device ] && break
+  if [ -n "${ANDROID_SERIAL:-}" ]; then line=$("$ADB" devices -l | tr -d '\r' | awk -v s="$ANDROID_SERIAL" '$1 == s')
+  else line=$("$ADB" devices -l | tr -d '\r' | awk '/ usb:/ { print; exit }'); fi
+  st=$(echo "$line" | awk '{ print $2 }')
+  if [ "$st" = device ]; then export ANDROID_SERIAL=$(echo "$line" | awk '{ print $1 }'); break; fi
   case "$st" in *unauthorized*) [ $((i % 10)) = 1 ] && warn "Бокс просит разрешить отладку — нажмите «Разрешить» на его экране." ;; esac
   [ $((i % 15)) = 1 ] && echo "  жду бокс… (если долго — другой кабель или порт USB; бокс должен полностью загрузиться)"
   sleep 2
@@ -142,6 +146,18 @@ if [ $FULL = 1 ]; then
 fi
 "$ADB" shell "rm -f $DEV/*.apk $DEV/*.zip; rm -rf $DEV/magisk" >/dev/null 2>&1
 
-echo; echo "${c_ok}✔ Готово. Бокс можно отключать от компьютера.${c_0}"
+step "Режим для машины"
+cat <<'EOF'
+  Сейчас бокс в режиме «Отладка»: он виден компьютеру, но не магнитоле. Чтобы бокс показывал экран
+  на магнитоле через CarPlay, нужен режим «Машина». В нём adb по USB не работает — вернуть «Отладку»
+  для следующего обновления можно в HSCar → Система → Режим бокса.
+EOF
+if ask "Перевести бокс в режим «Машина» и перезагрузить?"; then
+  sh_ "sh $DEV/setup.sh carmode" || die "Не удалось выбрать режим «Машина»."
+  "$ADB" reboot
+  echo; echo "${c_ok}✔ Готово. Бокс перезагружается в режиме «Машина» — отключите его и подключите к магнитоле.${c_0}"
+else
+  echo; echo "${c_ok}✔ Готово. Перед поездкой включите HSCar → Система → Режим бокса → «Машина».${c_0}"
+fi
 echo "  Настройки — список приложений → плитка «HSCar»."
 read -r -p "Нажмите Enter, чтобы закрыть окно… " _

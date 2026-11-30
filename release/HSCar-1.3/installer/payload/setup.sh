@@ -3,7 +3,7 @@
 #   adb shell sh /data/local/tmp/hscar/setup.sh <этап> [аргументы]
 # adbd на боксе работает от root — поэтому скрипту доступны разделы и /data/adb.
 #
-# Этапы: check | app | magisk-prep | magisk-flash <sha> | boot-script | verify | uninstall | restore-boot <sha>
+# Этапы: check | app | magisk-prep | magisk-flash <sha> | boot-script | verify | carmode | uninstall | restore-boot <sha>
 # Строки вида КЛЮЧ=ЗНАЧЕНИЕ читает установщик, остальное — сообщения для пользователя.
 
 D=/data/local/tmp/hscar
@@ -140,6 +140,13 @@ verify)
     echo "TRIPS=$(cat $z/trip_point_0_temp)/$(cat $z/trip_point_1_temp)"
   done
   echo "BIGCORES=$(cat /sys/devices/system/cpu/cpu4/core_ctl/min_cpus 2>/dev/null)"
+  ;;
+
+carmode)
+  # Режим «Машина»: бокс представляется магнитоле как iPhone (CarPlay). Применяется скриптом прошивки при загрузке.
+  setprop persist.sdcarplay.reverse.disable 0
+  [ "$(getprop persist.sdcarplay.reverse.disable)" = 0 ] || fail "не удалось выбрать режим «Машина»"
+  ok "выбран режим «Машина» — включится после перезагрузки"
   ;;
 
 uninstall)

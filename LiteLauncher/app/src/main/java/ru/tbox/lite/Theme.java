@@ -126,12 +126,64 @@ final class Theme {
     static void setMode(Context c, int m) {
         init(c);
         AppRepo.get(c).save(prefs.edit().putInt(K_MODE, m));
+        syncCarSwitch(c);
         if (m == AUTO) ThemeAuto.evaluate(c); else applySystem(c, m);
         DockService.refreshThemeButton();
     }
 
+    // ---------------------------------------------------------------- источник ночного режима
+
+    /**
+     * Кто переключает день/ночь: HSCar (кнопка темы и расписание) или магнитола — сигнал ночного режима по CarPlay,
+     * который штатное приложение прошивки (com.carsyso.main) применяет при включённой своей настройке
+     * setting_key_use_car_daynight_mode_switch. HSCar выставляет эту настройку под выбранный источник, чтобы
+     * прошивка и лаунчер не переключали тему наперегонки.
+     */
+    static final String K_SOURCE = "theme_source", CAR_SWITCH_KEY = "setting_key_use_car_daynight_mode_switch";
+
+    static boolean carSource(Context c) { init(c); return "car".equals(prefs.getString(K_SOURCE, "hscar")); }
+
+    static void setCarSource(Context c, boolean car) {
+        init(c);
+        AppRepo.get(c).save(prefs.edit().putString(K_SOURCE, car ? "car" : "hscar"));
+        DiagLog.i("источник темы: " + (car ? "магнитола" : "HSCar"));
+        syncCarSwitch(c);
+        if (!car && mode(c) == AUTO) ThemeAuto.evaluate(c);
+        DockService.refreshThemeButton();
+    }
+
+    /**
+     * Сигнал магнитолы действует только в режиме «По расписанию» с источником «Магнитола»: при «Тёмная»/«Светлая»
+     * тема должна оставаться выбранной вручную, поэтому настройку прошивки выключаем.
+     */
+    static void syncCarSwitch(Context c) {
+        init(c);
+        int want = mode(c) == AUTO && carSource(c) ? 1 : 0;
+        try {
+            if (Settings.System.getInt(c.getContentResolver(), CAR_SWITCH_KEY, -1) == want) return;
+            Settings.System.putInt(c.getContentResolver(), CAR_SWITCH_KEY, want);
+            DiagLog.i("сигнал ночного режима магнитолы: " + (want == 1 ? "применяется" : "не применяется") + " (" + CAR_SWITCH_KEY + "=" + want + ")");
+        } catch (RuntimeException e) {
+            Log.w(Hidden.TAG, "Не удалось записать " + CAR_SWITCH_KEY, e);
+        }
+    }
+
+    /** Последняя запись HSCar в SYS_KEY — чтобы журнал отличал свои переключения от чужих. */
+    static volatile long lastSelfWrite;
+    static volatile int lastSelfValue = -1;
+
     /** Выставить системный режим: настройка штатного приложения (иначе оно вернёт своё) + UiModeManager сразу. */
-    static void applySystem(Context c, int m) {
+    static void applySystem(final Context c, final int m) {
+        // Сначала закрыть живые окна снимками, потом переключать (иначе приложения в зонах мигают чёрным).
+        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.post(() -> MainActivity.beforeThemeChange(() -> applyNow(c, m)));
+    }
+
+    private static void applyNow(Context c, int m) {
+        lastSelfWrite = System.currentTimeMillis();
+        lastSelfValue = m;
+        MediaCtl.holdPaused(c, "HSCar");
+        DiagLog.i("тема: HSCar ставит " + (m == DARK ? "тёмную" : m == LIGHT ? "светлую" : "авто") + " (" + SYS_KEY + "=" + m + ")");
         try {
             Settings.System.putInt(c.getContentResolver(), SYS_KEY, m);
         } catch (RuntimeException e) {
@@ -150,6 +202,8 @@ final class Theme {
     }
 
     static GradientDrawable listBackground() {
-        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{ LIST_TOP, LIST_BOTTOM });
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{ LIST_TOP, LIST_BOTTOM });
+        g.setDither(true);
+        return g;
     }
 }

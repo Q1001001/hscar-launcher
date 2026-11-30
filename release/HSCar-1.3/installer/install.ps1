@@ -50,9 +50,12 @@ Step "Подключение к боксу"
 Write-Host "  Соедините бокс с компьютером USB-кабелем (бокс питается от этого же кабеля)."
 & $Adb start-server 2>&1 | Out-Null
 $st = ""
+# Бокс — устройство, подключённое по USB (или ANDROID_SERIAL): к adb могут быть подключены и другие устройства по сети.
 for ($i = 1; $i -le 90; $i++) {
-  $st = (& $Adb get-state 2>&1 | Out-String).Trim()
-  if ($st -eq "device") { break }
+  $line = & $Adb devices -l 2>$null | Where-Object { if ($env:ANDROID_SERIAL) { $_ -match ("^" + [regex]::Escape($env:ANDROID_SERIAL) + "\s") } else { $_ -match " usb:" } } | Select-Object -First 1
+  $parts = if ($line) { @($line -split '\s+') } else { @() }
+  $st = if ($parts.Count -ge 2) { $parts[1] } else { "" }
+  if ($st -eq "device") { $env:ANDROID_SERIAL = $parts[0]; break }
   if ($st -match "unauthorized" -and ($i % 10) -eq 1) { Warn "Бокс просит разрешить отладку — нажмите «Разрешить» на его экране." }
   if (($i % 15) -eq 1) { Write-Host "  жду бокс… (если долго — другой кабель или порт USB; бокс должен полностью загрузиться)" }
   Start-Sleep -Seconds 2
@@ -149,6 +152,16 @@ Write-Host "  оверлей навигационной панели: $(Val 'NAV
 if ($Full) { Write-Host "  Magisk: $(Val 'MAGISK' $v), пороги: $(Val 'TRIPS' $v), больших ядер минимум: $(Val 'BIGCORES' $v)" }
 Sh "rm -f $Dev/*.apk $Dev/*.zip; rm -rf $Dev/magisk" | Out-Null
 
-Write-Host ""; Write-Host "OK Готово. Бокс можно отключать от компьютера." -ForegroundColor Green
+Step "Режим для машины"
+Write-Host "  Сейчас бокс в режиме «Отладка»: он виден компьютеру, но не магнитоле. Чтобы бокс показывал экран"
+Write-Host "  на магнитоле через CarPlay, нужен режим «Машина». В нём adb по USB не работает — вернуть «Отладку»"
+Write-Host "  для следующего обновления можно в HSCar -> Система -> Режим бокса."
+if (Ask "Перевести бокс в режим «Машина» и перезагрузить?") {
+  Show (Sh "sh $Dev/setup.sh carmode"); if ($script:Rc -ne 0) { Die "Не удалось выбрать режим «Машина»." }
+  & $Adb reboot | Out-Null
+  Write-Host ""; Write-Host "OK Готово. Бокс перезагружается в режиме «Машина» — отключите его и подключите к магнитоле." -ForegroundColor Green
+} else {
+  Write-Host ""; Write-Host "OK Готово. Перед поездкой включите HSCar -> Система -> Режим бокса -> «Машина»." -ForegroundColor Green
+}
 Write-Host "  Настройки — список приложений -> плитка «HSCar»."
 Read-Host "Нажмите Enter, чтобы закрыть окно"

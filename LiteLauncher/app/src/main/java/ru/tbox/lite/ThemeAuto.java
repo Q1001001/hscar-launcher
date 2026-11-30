@@ -48,7 +48,7 @@ final class ThemeAuto {
 
     /** Раз в минуту (TIME_TICK) и при смене времени/пояса: обновить диапазон и при необходимости переключить тему. */
     static void evaluate(Context c) {
-        if (Theme.mode(c) != Theme.AUTO) return;
+        if (Theme.mode(c) != Theme.AUTO || Theme.carSource(c)) return;   // источник — магнитола: расписание не вмешивается
         if (sunAuto(c)) updateFromSun(c, false);
         Calendar now = Calendar.getInstance();
         int m = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);

@@ -158,7 +158,28 @@ public class SettingsActivity extends Activity {
             seg.addView(b, chipLp());
         }
         page.addView(seg);
+
+        final boolean auto = mode == Theme.AUTO;
+        int autoFrom = page.getChildCount();
+        header("Кто переключает тему", "Действует только в режиме «По расписанию»; при «Тёмная» и «Светлая» тема не меняется сама.\n\n" +
+                "«HSCar» — по расписанию HSCar (диапазон вручную или по восходу и закату).\n\n" +
+                "«Магнитола» — по сигналу ночного режима, который магнитола передаёт через CarPlay (обычно — по включению фар " +
+                "или датчику света). Его применяет штатное приложение прошивки; расписание HSCar при этом не вмешивается.\n\nЕсли тема начнёт сама «мигать» в машине — " +
+                "значит, магнитола и HSCar спорят: выберите один источник. Все переключения пишутся в журнал диагностики.");
+        LinearLayout src = new LinearLayout(this);
+        src.setOrientation(LinearLayout.HORIZONTAL);
+        final boolean carSrc = Theme.carSource(this);
+        for (final boolean car : new boolean[]{ false, true }) {
+            TextView b = chip(car ? "Магнитола" : "HSCar", car == carSrc);
+            b.setOnClickListener(v -> { if (car != Theme.carSource(this)) { Theme.setCarSource(this, car); showSection(S_THEME); } });
+            src.addView(b, chipLp());
+        }
+        page.addView(src);
+        if (!auto) inactive(autoFrom);
+
+        int schedFrom = page.getChildCount();
         buildSchedule();
+        if (!auto || carSrc) inactive(schedFrom);
 
         header("Обои", "Системные обои в стиле экрана загрузки HSCar: тёмные или светлые, меняются вместе с темой. " +
                 "Сам лаунчер обои не показывает — они видны на экранах настройки виджетов и в полупрозрачных окнах других " +
@@ -317,7 +338,7 @@ public class SettingsActivity extends Activity {
 
     /** Расписание автотемы: диапазон светлой темы и «по восходу и закату». */
     private void buildSchedule() {
-        header("Расписание", "Работает в режиме «По расписанию»: светлая тема в заданном диапазоне, тёмная — в остальное время.\n\n" +
+        header("Расписание", "Работает в режиме «По расписанию» с источником «HSCar»: светлая тема в заданном диапазоне, тёмная — в остальное время.\n\n" +
                 "«По восходу и закату»: раз в сутки (и при смене места) диапазон пересчитывается — светлая с восхода + " + ThemeAuto.AFTER_SUNRISE +
                 " мин, тёмная с заката − " + ThemeAuto.BEFORE_SUNSET + " мин, когда солнце уже (ещё) на 3–4° над горизонтом. Время восхода и заката " +
                 "считается на самом боксе по его координатам, без интернета; координаты — последняя точка GPS (её обновляет и Навигатор). " +
@@ -606,6 +627,24 @@ public class SettingsActivity extends Activity {
         });
         barsCard.addView(nav);
         page.addView(barsCard, cardLp());
+
+        header("Журнал диагностики", "HSCar ведёт журнал в файле: события лаунчера, раз в минуту — температуры, частоты, нагрузка и тема, " +
+                "плюс нужные строки системного журнала (сигналы ночного режима магнитолы, зависания и падения). Нужен для поездок " +
+                "в режиме «Машина», где adb недоступен. Хранится до 2 МБ (текущий файл и предыдущий).\n\nЗабрать дома в режиме «Отладка»:\n" +
+                "adb pull /sdcard/Android/data/ru.tbox.lite/files/");
+        LinearLayout lc = card();
+        java.io.File lf = DiagLog.file();
+        TextView lt = text((lf != null ? lf.getPath() : "—") + "\n" + String.format(java.util.Locale.ROOT, "%.0f КБ", DiagLog.size() / 1024f),
+                14, Theme.DIM, false);
+        lt.setPadding(px(18), px(12), px(18), px(12));
+        lt.setLineSpacing(0, 1.15f);
+        lc.addView(lt);
+        page.addView(lc, cardLp());
+        TextView clr = chip("Очистить журнал", false);
+        clr.setOnClickListener(v -> { DiagLog.clear(); ui.postDelayed(() -> showSection(S_SYSTEM), 400); });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.topMargin = px(10);
+        page.addView(clr, clp);
     }
 
     // ---------------------------------------------------------------- режим бокса (машина / отладка)
@@ -854,7 +893,32 @@ public class SettingsActivity extends Activity {
             row.setOnClickListener(v -> new AlertDialog.Builder(this, Theme.dialog())
                     .setTitle(s).setMessage(info).setPositiveButton("Понятно", null).show());
         }
+        row.setTag(HEADER);
         page.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private static final Object HEADER = new Object();
+
+    /**
+     * Блоки страницы с индекса from и дальше — неактивны (настройка сейчас не действует): приглушены и не нажимаются.
+     * Заголовки остаются нажимаемыми — «?» объясняет, когда настройка заработает.
+     */
+    private void inactive(int from) {
+        for (int i = from; i < page.getChildCount(); i++) {
+            View v = page.getChildAt(i);
+            if (v.getTag() == HEADER) { v.setAlpha(0.6f); continue; }
+            v.setAlpha(0.35f);
+            disableDeep(v);
+        }
+    }
+
+    private static void disableDeep(View v) {
+        v.setEnabled(false);
+        v.setClickable(false);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) disableDeep(g.getChildAt(i));
+        }
     }
 
     /** Две колонки на странице раздела. */

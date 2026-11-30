@@ -111,6 +111,14 @@ public class DockService extends Service {
         media = new MediaCtl(this, this::showMedia);
         media.start();
         media.maybeResume();
+        try { getContentResolver().registerContentObserver(Settings.System.getUriFor(Theme.SYS_KEY), false, dayNightObs); }
+        catch (RuntimeException e) { DiagLog.w("наблюдение за ночным режимом", e); }
+        Theme.syncCarSwitch(this);      // сигнал магнитолы — только в «По расписанию» с источником «Магнитола»
+        Boolean carRun = BoxMode.carRunning();
+        DiagLog.i("панель запущена: режим " + (carRun == null ? "?" : carRun ? "машина" : "отладка")
+                + " (выбран " + (BoxMode.carSelected() ? "машина" : "отладка") + "), " + PerfCtl.freqSummary()
+                + ", тема " + (Theme.dark ? "тёмная" : "светлая") + ", источник " + (Theme.carSource(this) ? "магнитола" : "HSCar"));
+        if (android.os.SystemClock.elapsedRealtime() < 5 * 60_000L) ui.postDelayed(DiagLog::bootTimeline, 60_000);
         final boolean wpDark = dockDark;
         repo.bg.execute(() -> Wallpaper.sync(DockService.this, wpDark));   // обои под тему (только если ещё не стоят)
         // Частоты процессора в режиме «Машина» (скрипт прошивки закрепляет их при загрузке): сразу после загрузки — с паузой.
@@ -133,6 +141,7 @@ public class DockService extends Service {
         repo.removeListener(onRepo);
         Theme.removeListener(onTheme);
         try { unregisterReceiver(timeRx); } catch (RuntimeException ignored) { }
+        try { getContentResolver().unregisterContentObserver(dayNightObs); } catch (RuntimeException ignored) { }
         if (media != null) media.stop();
         appArea.release();
         if (dock != null) try { wm.removeView(dock); } catch (RuntimeException ignored) { }
@@ -186,7 +195,11 @@ public class DockService extends Service {
         super.onConfigurationChanged(nc);
         // Своё состояние: Theme общая на процесс, её мог уже обновить лаунчер.
         boolean d = Theme.isNight(nc);
-        if (d != dockDark) { dockDark = d; Theme.update(this); recolor(); repo.bg.execute(() -> Wallpaper.sync(this, d)); }
+        if (d != dockDark) {
+            MediaCtl.holdPaused(this, "конфигурация");
+            dockDark = d; Theme.update(this); recolor(); repo.bg.execute(() -> Wallpaper.sync(this, d));
+            DiagLog.i("ночной режим системы: " + (d ? "ночь" : "день"));
+        }
     }
 
     private boolean dockDark = true;
@@ -224,6 +237,7 @@ public class DockService extends Service {
     /** Раз в минуту и при смене времени/пояса — расписание темы (только в режиме «авто», дёшево). */
     private final android.content.BroadcastReceiver timeRx = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context c, Intent i) {
+            if (Intent.ACTION_TIME_TICK.equals(i.getAction())) DiagLog.tick(DockService.this, mediaDesc());
             ThemeAuto.evaluate(DockService.this);
             if (themeBtn != null) themeBtn.invalidate();
         }
@@ -475,6 +489,22 @@ public class DockService extends Service {
             favBox.addView(cell, new LinearLayout.LayoutParams(-1, slot));
         }
     }
+
+    private String mediaDesc() {
+        android.media.session.MediaController c = media == null ? null : media.current();
+        if (c == null) return null;
+        return c.getPackageName() + (MediaCtl.isPlaying(c) ? " играет" : " пауза");
+    }
+
+    /** Кто меняет ночной режим: HSCar или прошивка (сигнал магнитолы, штатное расписание) — в журнал. */
+    private final android.database.ContentObserver dayNightObs = new android.database.ContentObserver(ui) {
+        @Override public void onChange(boolean self) {
+            int v = Settings.System.getInt(getContentResolver(), Theme.SYS_KEY, -1);
+            boolean mine = v == Theme.lastSelfValue && System.currentTimeMillis() - Theme.lastSelfWrite < 3000;
+            if (!mine) MediaCtl.holdPaused(DockService.this, "прошивка");
+            if (!mine) DiagLog.i("тема: " + Theme.SYS_KEY + "=" + v + " изменил не HSCar (прошивка / магнитола)");
+        }
+    };
 
     /** Состояние плеера сменилось (или настройка мини-плеера). */
     private void showMedia(android.media.session.MediaController c) {

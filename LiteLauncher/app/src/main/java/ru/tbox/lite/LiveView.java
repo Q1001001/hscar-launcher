@@ -71,6 +71,35 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
     /** Вызывается один раз, когда приложение нарисовало первый не чёрный кадр (или через 10 с). */
     void setOnFirstFrame(Runnable r) { onFirstFrame = r; }
 
+    /**
+     * Снимок текущего кадра окна (в фоне, ответ — на главном потоке). null — режим копии, нет поверхности или кадр пустой.
+     * Нужен для заглушки при смене темы: приложение в зоне пересоздаётся и несколько секунд показывает чёрное.
+     */
+    void snapshot(final java.util.function.Consumer<Bitmap> cb) {
+        final SurfaceControl sc = mirror;
+        final int w = curW, h = curH;
+        if (!mirrorMode || sc == null || w <= 0 || h <= 0) { cb.accept(null); return; }
+        sProbe.execute(() -> {
+            Bitmap b = Hidden.captureLayer(sc, w, h, 0.5f);
+            if (b != null) {
+                Bitmap small = Bitmap.createScaledBitmap(b, 16, 16, true);
+                boolean ok = hasContent(small);
+                small.recycle();
+                if (!ok) { b.recycle(); b = null; }
+            }
+            final Bitmap res = b;
+            ui.post(() -> cb.accept(res));
+        });
+    }
+
+    /** Ждать кадра с содержимым (после пересоздания приложения в окне); первая проверка — через delayMs. */
+    void awaitContent(Runnable r, long delayMs) {
+        onFirstFrame = r;
+        probeStart = SystemClock.uptimeMillis();
+        ui.removeCallbacks(probeTick);
+        ui.postDelayed(probeTick, delayMs);
+    }
+
     // ---------------------------------------------------------------- поверхность
 
     @Override public void surfaceCreated(SurfaceHolder h) { }

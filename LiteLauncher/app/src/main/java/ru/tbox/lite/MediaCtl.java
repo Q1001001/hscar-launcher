@@ -93,13 +93,18 @@ final class MediaCtl {
     /** Плеер для панели: играющий, иначе самый свежий из приостановленных. */
     private void pick(List<MediaController> list) {
         if (list == null) try { list = msm.getActiveSessions(null); } catch (RuntimeException e) { list = null; }
+        // Приоритет: музыка играет > музыка на паузе > видео играет > видео на паузе. Видео (VK, YouTube — часто
+        // в живых окнах главной) показываем, только если музыкального плеера нет: иначе кнопки панели управляли бы
+        // роликом в зоне, а не музыкой.
         MediaController best = null;
+        int bestScore = 0;
         if (list != null) for (MediaController c : list) {
             if (IGNORE.contains(c.getPackageName()) && !VIDEO.contains(c.getPackageName())) continue;
             PlaybackState s = c.getPlaybackState();
             int st = s == null ? PlaybackState.STATE_NONE : s.getState();
             if (st == PlaybackState.STATE_NONE || st == PlaybackState.STATE_ERROR || st == PlaybackState.STATE_STOPPED) continue;
-            if (best == null || (isPlaying(c) && !isPlaying(best))) best = c;
+            int score = (VIDEO.contains(c.getPackageName()) ? 1 : 3) + (isPlaying(c) ? 1 : 0);
+            if (score > bestScore) { best = c; bestScore = score; }
         }
         boolean same = best != null && current != null && best.getSessionToken().equals(current.getSessionToken());
         if (!same) {
@@ -120,6 +125,77 @@ final class MediaCtl {
         if (!playing && s != null && s.getState() == PlaybackState.STATE_BUFFERING) return;
         if (pkg.equals(prefs.getString(K_LAST, null)) && playing == prefs.getBoolean(K_PLAYING, false)) return;
         AppRepo.get(ctx).save(prefs.edit().putString(K_LAST, pkg).putBoolean(K_PLAYING, playing));
+    }
+
+    // ---------------------------------------------------------------- пауза при смене темы
+
+    /*
+     * При смене темы Android пересоздаёт окна приложений, и VK Видео после пересоздания сам запускает ролик,
+     * даже если он стоял на паузе. Перед сменой темы запоминаем плееры на паузе; если в ближайшие секунды
+     * какой-то из них заиграл — один раз ставим его обратно на паузу. Сессию сопоставляем по пакету:
+     * после пересоздания она может быть новой.
+     */
+    private static final Set<String> held = new HashSet<>();
+    private static long holdUntil;
+    private static final Handler H = new Handler(Looper.getMainLooper());
+    private static final long HOLD_MS = 8000;
+
+    static void holdPaused(Context c, String why) {
+        final Context app = c.getApplicationContext();
+        List<MediaController> l = sessions(app);
+        if (l == null) return;
+        boolean was = !held.isEmpty() && SystemClock.uptimeMillis() < holdUntil;
+        for (MediaController m : l) {
+            PlaybackState s = m.getPlaybackState();
+            int st = s == null ? PlaybackState.STATE_NONE : s.getState();
+            // VK после команды «пауза» часто не обновляет сессию и продолжает сообщать «играет» — поэтому
+            // главный признак паузы — нет звука от приложения.
+            boolean paused = st == PlaybackState.STATE_PAUSED
+                    || (isPlaying(m) && audioActive(app, m.getPackageName()) == Boolean.FALSE);
+            if (paused && held.add(m.getPackageName()))
+                DiagLog.i("пауза при смене темы (" + why + "): держу " + m.getPackageName());
+        }
+        if (held.isEmpty()) return;
+        holdUntil = SystemClock.uptimeMillis() + HOLD_MS;
+        if (!was) H.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (SystemClock.uptimeMillis() > holdUntil) { held.clear(); return; }
+                List<MediaController> now = sessions(app);
+                if (now != null) for (MediaController m : now) {
+                    String pkg = m.getPackageName();
+                    if (!held.contains(pkg)) continue;
+                    Boolean audio = audioActive(app, pkg);
+                    if (audio != null ? audio : isPlaying(m)) {
+                        m.getTransportControls().pause();
+                        held.remove(pkg);
+                        DiagLog.i("пауза при смене темы: " + pkg + " заиграл сам — снова пауза");
+                    }
+                }
+                if (held.isEmpty()) return;
+                H.postDelayed(this, 200);
+            }
+        }, 200);
+    }
+
+    /** Играет ли звук приложения (AudioTrack в состоянии started); null — узнать не удалось. */
+    private static Boolean audioActive(Context c, String pkg) {
+        try {
+            int uid = c.getPackageManager().getPackageUid(pkg, 0);
+            java.lang.reflect.Method getUid = android.media.AudioPlaybackConfiguration.class.getMethod("getClientUid");
+            java.lang.reflect.Method getState = android.media.AudioPlaybackConfiguration.class.getMethod("getPlayerState");
+            for (android.media.AudioPlaybackConfiguration p : c.getSystemService(android.media.AudioManager.class).getActivePlaybackConfigurations()) {
+                if ((int) getUid.invoke(p) != uid) continue;
+                if ((int) getState.invoke(p) == 2) return true;     // PLAYER_STATE_STARTED
+            }
+            return false;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static List<MediaController> sessions(Context c) {
+        try { return c.getSystemService(MediaSessionManager.class).getActiveSessions(null); }
+        catch (RuntimeException e) { return null; }
     }
 
     // ---------------------------------------------------------------- управление

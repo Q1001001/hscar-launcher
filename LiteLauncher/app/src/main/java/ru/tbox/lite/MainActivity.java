@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
 
 
     private static MainActivity sInstance;
+    private final android.os.Handler uiH = new android.os.Handler(android.os.Looper.getMainLooper());
     private static boolean sResumed;
 
     private AppRepo repo;
@@ -108,6 +109,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (!HSCarApp.unlocked(this)) { showBootSplash(); return; }
         Hidden.edgeToEdge(this);
         Theme.update(this);
         lastUiNight = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
@@ -134,12 +136,55 @@ public class MainActivity extends Activity {
         repo.ensureLoaded();
     }
 
-    @Override protected void onStart() { super.onStart(); try { host.startListening(); } catch (RuntimeException ignored) { } }
-    @Override protected void onStop() { setEditing(false); try { host.stopListening(); } catch (RuntimeException ignored) { } super.onStop(); }
+
+    // ---------------------------------------------------------------- до разблокировки хранилища
+
+    /** Главную запустили до разблокировки хранилища: показываем кадр экрана загрузки и ждём разблокировки. */
+    private boolean gated;
+    private android.content.BroadcastReceiver unlockRx;
+
+    private void showBootSplash() {
+        gated = true;
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);   // строка состояния — сразу, до фокуса
+        Hidden.edgeToEdge(this);
+        getWindow().getDecorView().setBackgroundColor(0xFF000000);
+        android.widget.ImageView iv = new android.widget.ImageView(this);
+        iv.setImageResource(R.drawable.boot_splash);
+        iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        iv.setBackgroundColor(0xFF000000);
+        setContentView(iv);
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (c != null) c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+        // Окно без фокуса во время загрузки — флаги окна не действуют; значки строки состояния прячем как док.
+        // Снимаем при разблокировке: дальше строку держит док (у него свой токен).
+        Hidden.systemBars(this, true);
+        unlockRx = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context ctx, Intent i) { onUnlocked(); }
+        };
+        android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_USER_UNLOCKED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(unlockRx, f, android.content.Context.RECEIVER_EXPORTED);
+        else registerReceiver(unlockRx, f);
+        if (HSCarApp.unlocked(this)) uiH.post(this::onUnlocked);      // разблокировали, пока подписывались
+    }
+
+    private void onUnlocked() {
+        if (!gated) return;
+        gated = false;
+        try { unregisterReceiver(unlockRx); } catch (RuntimeException ignored) { }
+        unlockRx = null;
+        Hidden.systemBars(this, false);
+        HSCarApp.lateInit(this);
+        DiagLog.i("главная: хранилище разблокировано, с загрузки " + android.os.SystemClock.elapsedRealtime() / 1000 + " с — запускаю главную вместо заставки");
+        recreate();
+    }
+
+    @Override protected void onStart() { super.onStart(); if (gated) return; try { host.startListening(); } catch (RuntimeException ignored) { } }
+    @Override protected void onStop() { if (gated) { super.onStop(); return; } setEditing(false); try { host.stopListening(); } catch (RuntimeException ignored) { } super.onStop(); }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (gated) return;
         Motion.enable();      // система возвращает процессу свой масштаб анимаций (0) при создании окон
         sResumed = true;
         tellDock();
@@ -168,6 +213,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (gated) { super.onPause(); return; }
         sResumed = false;
         tellDock();
         super.onPause();
@@ -175,6 +221,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (gated || repo == null) {
+            if (unlockRx != null) try { unregisterReceiver(unlockRx); } catch (RuntimeException ignored) { }
+            if (gated) Hidden.systemBars(this, false);
+            super.onDestroy();
+            return;
+        }
         repo.removeListener(onRepo);
         Theme.removeListener(onTheme);
         for (ZoneFrame z : zones) if (z.live != null) z.live.release();
@@ -185,7 +237,10 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
+        if (hasFocus && gated) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+        } else if (hasFocus) {
             // Прячем только статус-бар. Навигацию не трогаем: её место занимает наш док.
             WindowInsetsController c = getWindow().getInsetsController();
             if (c != null) {
@@ -198,11 +253,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        showHome();
+        if (!gated) showHome();
     }
 
     @Override
-    public void onBackPressed() { if (inApps) showHome(); }
+    public void onBackPressed() { if (!gated && inApps) showHome(); }
 
     private void refreshAll() {
         for (int z = 0; z < 3; z++) renderZone(z);
@@ -446,6 +501,7 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
+        if (gated) return;
         int n = nc.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         if (lastUiNight != -1 && n != lastUiNight) {
             Theme.update(this);
@@ -468,10 +524,95 @@ public class MainActivity extends Activity {
             f.setBackground(card());
             f.dropEditCover();
             if (f.live == null) { f.shownCfg = null; renderZone(z); }   // значки, виджеты, подсказки
+            else if (f.themeCover != null) awaitCover(f);               // заглушку поставили до смены темы
+            else coverLive(f);                                           // тему сменил не HSCar (магнитола)
             f.syncEdit(false);
         }
         appsDirty = true;
         if (inApps) renderAppsPage(); else prebuildAppsWhenIdle();
+    }
+
+    /**
+     * Перед сменой темы, которую делает сам HSCar: снять кадры живых окон и закрыть ими зоны, и только потом
+     * переключить тему — иначе приложение в зоне успевает мигнуть чёрным. apply выполняется на главном потоке.
+     */
+    static void beforeThemeChange(final Runnable apply) {
+        final MainActivity a = sInstance;
+        if (a == null || !sResumed) { apply.run(); return; }
+        a.coverAllThen(apply);
+    }
+
+    private void coverAllThen(final Runnable apply) {
+        final boolean[] done = { false };
+        final Runnable once = () -> { if (!done[0]) { done[0] = true; apply.run(); } };
+        int n = 0;
+        for (ZoneFrame f : zones) if (f != null && f.live != null && f.themeCover == null) n++;
+        if (n == 0) { once.run(); return; }
+        final int[] left = { n };
+        for (final ZoneFrame f : zones) {
+            if (f == null || f.live == null || f.themeCover != null) continue;
+            final LiveView lv = f.live;
+            lv.snapshot(bmp -> {
+                if (f.live == lv && f.themeCover == null) {
+                    View cover = makeCover(f, bmp);
+                    if (cover != null) { f.themeCover = cover; f.themeAwaiting = false; }
+                } else if (bmp != null) bmp.recycle();
+                if (--left[0] == 0) once.run();
+            });
+        }
+        uiH.postDelayed(once, 500);              // снимок задержался — тему всё равно переключаем
+        // Тема могла не смениться (уже такая) — тогда конфигурация не изменится; снять заглушки сами.
+        uiH.postDelayed(() -> { for (ZoneFrame f : zones) if (f != null && f.themeCover != null && !f.themeAwaiting) awaitCover(f); }, 3000);
+    }
+
+    /** Заглушка поверх живого окна: снимок кадра или плитка со значком. */
+    private View makeCover(ZoneFrame f, android.graphics.Bitmap bmp) {
+        LiveView lv = f.live;
+        if (lv == null || !(lv.getParent() instanceof FrameLayout)) { if (bmp != null) bmp.recycle(); return null; }
+        final View cover;
+        if (bmp != null) {
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_XY);
+            iv.setImageBitmap(bmp);
+            iv.setTag(bmp);
+            cover = iv;
+        } else {
+            AppRepo.App a = f.shownCfg != null && f.shownCfg.startsWith("live:") ? repo.byKey.get(f.shownCfg.substring(5)) : null;
+            if (a == null) return null;
+            cover = makeTile(a);
+            cover.setBackground(card());
+        }
+        cover.setClickable(false);
+        ((FrameLayout) lv.getParent()).addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        DiagLog.i("живое окно: заглушка на смену темы (" + (bmp != null ? "снимок" : "значок") + ")");
+        return cover;
+    }
+
+    /** Снять заглушку, когда приложение в окне нарисует новый кадр (не раньше чем через 0,9 с). */
+    private void awaitCover(final ZoneFrame f) {
+        final View cover = f.themeCover;
+        final LiveView lv = f.live;
+        if (cover == null || lv == null) return;
+        f.themeAwaiting = true;
+        lv.awaitContent(() -> cover.animate().alpha(0f).setDuration(300).withEndAction(() -> {
+            if (cover.getParent() instanceof FrameLayout) ((FrameLayout) cover.getParent()).removeView(cover);
+            if (cover.getTag() instanceof android.graphics.Bitmap) ((android.graphics.Bitmap) cover.getTag()).recycle();
+            if (f.themeCover == cover) { f.themeCover = null; f.themeAwaiting = false; }
+        }).start(), 900);
+    }
+
+    /**
+     * Смена темы: приложение в живом окне (VK Видео и др.) пересоздаётся и несколько секунд показывает чёрное.
+     * Закрываем зону снимком последнего кадра (или плиткой со значком), пока не появится новый кадр.
+     */
+    private void coverLive(final ZoneFrame f) {
+        final LiveView lv = f.live;
+        if (lv == null) return;
+        lv.snapshot(bmp -> {
+            if (f.live != lv || f.themeCover != null) { if (bmp != null) bmp.recycle(); return; }
+            View cover = makeCover(f, bmp);
+            if (cover != null) { f.themeCover = cover; awaitCover(f); }
+        });
     }
 
     /** Серый заданной светлоты с примесью фирменного синего (#0A84FF) по насыщенности c. */
@@ -660,6 +801,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (gated) return;
         if (req == REQ_BIND) { if (res == RESULT_OK) configureOrPlace(pendingWidgetId); else dropPending(); }
         else if (req == REQ_CONFIG) { if (res == RESULT_OK) placePending(); else dropPending(); }
     }
@@ -877,6 +1019,9 @@ public class MainActivity extends Activity {
         final int index;
         int widgetId = -1;
         LiveView live;
+        /** Заглушка, поставленная до смены темы (снимок кадра); снимается, когда приложение нарисует новый кадр. */
+        View themeCover;
+        boolean themeAwaiting;
         private final int slop;
         private float x0, y0;
         private boolean fired;

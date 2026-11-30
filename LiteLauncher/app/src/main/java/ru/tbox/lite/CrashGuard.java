@@ -67,6 +67,7 @@ final class CrashGuard {
         for (long t : ts) sb.append(t).append('\n');
         write(f, sb.toString());
         Log.e(Hidden.TAG, "падение " + ts.size() + " из " + LIMIT + " за " + WINDOW_MS / 1000 + " с", e);
+        DiagLog.crash(e);
         if (ts.size() >= LIMIT && !isSafeMode(c)) enterSafeMode(c, e);
     }
 

@@ -50,4 +50,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
     buf = io.BytesIO(); last = frame(1.0); last.save(buf, "PNG", optimize=True)
     z.writestr("part1/000.png", buf.getvalue())
     last.save(os.path.splitext(out)[0] + "_preview.png")
+# Тот же кадр — заставка главной HSCar до разблокировки хранилища (вместо «Запуск телефона…» прошивки).
+SPLASH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "LiteLauncher/app/src/main/res/drawable-nodpi/boot_splash.png")
+if os.path.isdir(os.path.dirname(SPLASH)): last.save(SPLASH, "PNG", optimize=True)
 print(out, os.path.getsize(out), "байт")
