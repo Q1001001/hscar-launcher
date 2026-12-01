@@ -61,7 +61,11 @@ public class SettingsActivity extends Activity {
         build();
     }
 
+    /** Тема, в которой построен экран: общую Theme.dark мог уже обновить док раньше нас. */
+    private boolean builtDark;
+
     private void build() {
+        builtDark = Theme.dark;
         getWindow().getDecorView().setBackgroundColor(Theme.BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
@@ -107,7 +111,7 @@ public class SettingsActivity extends Activity {
     public void onConfigurationChanged(android.content.res.Configuration nc) {
         super.onConfigurationChanged(nc);
         if (!DockService.geometry(this).equals(geometry)) { Theme.update(this); recreate(); return; }
-        if (Theme.isNight(nc) != Theme.dark) { Theme.update(this); rebuild(); }
+        if (Theme.isNight(nc) != builtDark) { Theme.update(this); rebuild(); }
     }
 
     @Override protected void onPause() { ui.removeCallbacks(statusTick); super.onPause(); }
@@ -225,11 +229,14 @@ public class SettingsActivity extends Activity {
             g.setStroke(px(1), 0x40808080);
             sw.setBackground(g);
             row.addView(sw, new LinearLayout.LayoutParams(px(52), px(36)));
-            TextView name = text(Theme.ROLE_NAMES[i], 17, Theme.FG, false);
+            boolean solidBg = !Theme.gradient() && i == Theme.ROLE_LIST_TOP;
+            boolean off = !Theme.gradient() && i == Theme.ROLE_LIST_BOTTOM;
+            TextView name = text(solidBg ? "Фон списка и настроек" : Theme.ROLE_NAMES[i], 17, Theme.FG, false);
             name.setPadding(px(16), 0, 0, 0);
             row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
             row.addView(text(hex(col) + (Theme.isCustom(d, i) ? "  •" : ""), 15, Theme.DIM, false));
-            row.setOnClickListener(v -> pickColor(d, role));
+            if (off) { row.setAlpha(0.35f); row.setEnabled(false); }   // без градиента «низ» не участвует: фон — цвет «верх»
+            else row.setOnClickListener(v -> pickColor(d, role));
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(i / 2), GridLayout.spec(i % 2, 1f));
             lp.width = 0;
             grid.addView(row, lp);
@@ -237,6 +244,19 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams glp = cardLp();
         glp.topMargin = px(16);
         page.addView(grid, glp);
+
+        LinearLayout gc = card();
+        gc.addView(sw("Градиент фона списка и настроек", Theme.gradient(), (b, on) -> {
+            Theme.setGradient(this, on);
+            rebuild();
+        }, true));
+        TextView gi = text("На магнитоле градиент может идти полосами (картинка сжимается видеопотоком). Выключен — фон ровный, " +
+                "цвета «Фон списка и настроек»; второй цвет градиента не используется.", 14, Theme.DIM, false);
+        gi.setPadding(px(18), 0, px(18), px(12));
+        gc.addView(gi);
+        LinearLayout.LayoutParams gclp = cardLp();
+        gclp.topMargin = px(16);
+        page.addView(gc, gclp);
 
         TextView reset = chip("Вернуть цвета по умолчанию", false);
         reset.setOnClickListener(v -> { Theme.resetColors(this, d); showSection(S_COLORS); });
@@ -291,10 +311,27 @@ public class SettingsActivity extends Activity {
             lsRow.addView(c2, chipLp());
         }
         page.addView(lsRow);
+
+    }
+
+    /**
+     * Переключатель в цветах темы. Стандартный (бирюзовый бегунок на бледной дорожке) на светлой теме почти не виден:
+     * включён — синий бегунок на синей дорожке, выключен — светлый бегунок с обводкой-тенью на серой дорожке.
+     */
+    private Switch newSwitch() {
+        Switch s = new Switch(this);
+        int[][] st = { { android.R.attr.state_checked }, {} };
+        int thumbOff = Theme.dark ? 0xFFC7C7CC : 0xFFFFFFFF;
+        // Дорожка стандартного Switch рисуется полупрозрачной (~30 %), поэтому её цвет берём насыщеннее нужного оттенка.
+        int trackOff = Theme.dark ? 0xFFFFFFFF : 0xFF33363D;
+        s.setThumbTintList(new android.content.res.ColorStateList(st, new int[]{ Theme.ACCENT, thumbOff }));
+        s.setTrackTintList(new android.content.res.ColorStateList(st, new int[]{ Theme.ACCENT, trackOff }));
+        s.setTrackTintMode(android.graphics.PorterDuff.Mode.SRC_IN);
+        return s;
     }
 
     private Switch sw(String label, boolean on, android.widget.CompoundButton.OnCheckedChangeListener l, boolean first) {
-        Switch s = new Switch(this);
+        Switch s = newSwitch();
         s.setText(label);
         s.setTextColor(Theme.FG);
         s.setTextSize(17);
@@ -364,7 +401,7 @@ public class SettingsActivity extends Activity {
         to.setOnClickListener(x -> pickTime(ThemeAuto.end(this), m -> { ThemeAuto.setRange(this, ThemeAuto.start(this), m); rebuild(); }));
         c.addView(row);
 
-        Switch sun = new Switch(this);
+        Switch sun = newSwitch();
         sun.setText("По восходу и закату (местоположение бокса)");
         sun.setTextColor(Theme.FG);
         sun.setTextSize(17);
@@ -466,7 +503,7 @@ public class SettingsActivity extends Activity {
 
     // ================================================================ Система
 
-    private TextView stBoard, stBig, stLittle, stKernel, stResult;
+    private TextView stBoard, stBig, stLittle, stKernel, stResult, stGpu, stGpuLim;
     private TextView v0, v1;
     private Switch bootSw;
     private final int[] want = new int[2];
@@ -515,7 +552,7 @@ public class SettingsActivity extends Activity {
         LinearLayout act = new LinearLayout(this);
         act.setOrientation(LinearLayout.HORIZONTAL);
         act.setGravity(Gravity.CENTER_VERTICAL);
-        bootSw = new Switch(this);
+        bootSw = newSwitch();
         bootSw.setText("Применять после перезагрузки");
         bootSw.setTextColor(Theme.FG);
         bootSw.setTextSize(17);
@@ -545,7 +582,7 @@ public class SettingsActivity extends Activity {
         final TextView perfState = text("", 14, Theme.DIM, false);
         perfState.setPadding(px(18), px(4), px(18), px(10));
         perfState.setLineSpacing(0, 1.15f);
-        Switch big = new Switch(this);
+        Switch big = newSwitch();
         big.setText("Все 4 больших ядра активны");
         big.setTextColor(Theme.FG);
         big.setTextSize(17);
@@ -557,7 +594,7 @@ public class SettingsActivity extends Activity {
             ui.postDelayed(() -> syncPerf(perfState), 400);
         });
         perf.addView(big);
-        Switch nolog = new Switch(this);
+        Switch nolog = newSwitch();
         nolog.setText("Не писать журнал на флеш (savelog)");
         nolog.setTextColor(Theme.FG);
         nolog.setTextSize(17);
@@ -592,7 +629,40 @@ public class SettingsActivity extends Activity {
         fc.addView(fState);
         page.addView(fc, cardLp());
         syncFreq(fState);
+
+        if (ThermalCtl.gpuLevels().length > 0) {
+            header("Видеоядро", "Видеоядро рисует интерфейс, карту Навигатора и собирает кадр для магнитолы. Частоту выбирает " +
+                    "прошивка (msm-adreno-tz) по загрузке: в простое — минимум, под нагрузкой — до максимума.\n\n" +
+                    "«Ограничение» — ступень, на которую частоту срезала защита от перегрева (0 — без ограничения). " +
+                    "Видеоядро ограничивается своими порогами (около 95 °C), пороги троттлинга слева на него не влияют.\n\n" +
+                    "Высокая загрузка (> 80 %) при поездке с картой — причина задержек отклика: интерфейс ждёт, пока видеоядро " +
+                    "дорисует карту. Облегчить — в настройках Навигатора (3D-здания, наклон карты). Проверка 30.11: " +
+                    "поднятый минимум частоты (370 МГц) отклик не улучшил, поэтому здесь только показания.");
+            LinearLayout gc = card();
+            gc.setPadding(px(18), px(12), px(18), px(12));
+            stGpu = text("", 16, Theme.FG, false);
+            stGpuLim = text("", 14, Theme.DIM, false);
+            stGpu.setPadding(0, px(3), 0, px(3));
+            stGpuLim.setPadding(0, px(3), 0, px(3));
+            gc.addView(stGpu);
+            gc.addView(stGpuLim);
+            page.addView(gc, cardLp());
+        }
     }
+
+    private void syncGpu() {
+        if (stGpu == null) return;
+        long[] lv = ThermalCtl.gpuLevels();
+        if (lv.length == 0) return;
+        long cur = ThermalCtl.gpuLong("devfreq/cur_freq"), busy = ThermalCtl.gpuLong("gpu_busy_percentage");
+        long th = ThermalCtl.gpuLong("thermal_pwrlevel"), mx = ThermalCtl.gpuLong("max_pwrlevel");
+        int capLv = (int) Math.max(0, Math.min(lv.length - 1, Math.max(th, mx)));
+        stGpu.setText("Сейчас " + gpuMhz(cur) + " МГц, загрузка " + (busy < 0 ? "—" : busy + " %") + ", " + deg(ThermalCtl.gpuTemp()));
+        stGpuLim.setText("Предел " + gpuMhz(lv[capLv]) + " из " + gpuMhz(lv[0]) + " МГц, ограничение " + Math.max(0, th) + " из "
+                + (lv.length - 1) + " · минимум " + gpuMhz(ThermalCtl.gpuLong("devfreq/min_freq")) + " МГц");
+    }
+
+    private static String gpuMhz(long hz) { return hz < 0 ? "—" : String.valueOf(hz / 1_000_000); }
 
     private void syncFreq(TextView t) {
         Boolean car = BoxMode.carRunning();
@@ -612,7 +682,7 @@ public class SettingsActivity extends Activity {
                 "Всплывающие уведомления показываются как обычно.\n\nСтарая панель — навигационная панель прошивки с недавними приложениями, " +
                 "мелькавшая при переходах; полностью убирается после перезагрузки. Жест «Назад» от правого края работает и без неё.");
         LinearLayout barsCard = card();
-        Switch bars = new Switch(this);
+        Switch bars = newSwitch();
         bars.setText("Скрыть строку состояния и шторку");
         bars.setTextColor(Theme.FG);
         bars.setTextSize(17);
@@ -620,7 +690,7 @@ public class SettingsActivity extends Activity {
         bars.setChecked(DockService.hideSystemBars(this));
         bars.setOnCheckedChangeListener((b, on) -> DockService.setHideSystemBars(this, on));
         barsCard.addView(bars);
-        Switch nav = new Switch(this);
+        Switch nav = newSwitch();
         nav.setText("Убрать старую навигационную панель");
         nav.setTextColor(Theme.FG);
         nav.setTextSize(17);
@@ -686,6 +756,52 @@ public class SettingsActivity extends Activity {
             lp.topMargin = px(10);
             page.addView(rb, lp);
         }
+        buildProtocol();
+    }
+
+    private void buildProtocol() {
+        header("Протокол в машине", "Как бокс подключается к магнитоле в режиме «Машина»: как iPhone (CarPlay) или как Android-телефон " +
+                "(Android Auto). Картинка в обоих случаях — экран бокса. Переключает штатная служба проекции, бокс перезагружается.\n\n" +
+                "Android Auto включается на пробу: после загрузки на экране появится «Оставить Android Auto?». Если подтверждения " +
+                "не будет 3 минуты (например, магнитола ничего не показывает), бокс сам вернётся к CarPlay.\n\n" +
+                "Переключать можно только в режиме «Машина» — в «Отладке» служба проекции не запущена.\n\n" +
+                "Сертификат Android Auto. Бокс представляется магнитоле сертификатом с ограниченным сроком; его проверяет магнитола, " +
+                "и после срока Android Auto может перестать подключаться (CarPlay это не касается). За " + BoxMode.CERT_WARN_DAYS +
+                " дней до срока строка ниже станет оранжевой. Новый сертификат выпускает производитель бокса, ставится с флешки.");
+        final Boolean aa = BoxMode.aaSelected();
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        for (final boolean m : new boolean[]{ false, true }) {
+            TextView b = chip(m ? "Android Auto" : "CarPlay", aa != null && m == aa);
+            b.setOnClickListener(v -> {
+                if (aa != null && m == aa) return;
+                if (!BoxMode.canSwitchProtocol()) {
+                    android.widget.Toast.makeText(this, "Переключается только в режиме «Машина»", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                new android.app.AlertDialog.Builder(this, Theme.dialog())
+                        .setTitle(m ? "Включить Android Auto?" : "Вернуть CarPlay?")
+                        .setMessage(m ? "Бокс перезагрузится и подключится к магнитоле по Android Auto. Подтвердите на экране " +
+                                "после загрузки, иначе через 3 минуты вернётся CarPlay." : "Бокс перезагрузится и подключится по CarPlay.")
+                        .setPositiveButton("Переключить", (d, w) -> {
+                            String err = BoxMode.switchProtocol(this, m);
+                            if (err != null) android.widget.Toast.makeText(this, "Не удалось: " + err, android.widget.Toast.LENGTH_LONG).show();
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show();
+            });
+            seg.addView(b, chipLp());
+        }
+        page.addView(seg);
+        TextView st = text(aa == null ? "Сейчас «Отладка»: протокол виден и переключается в режиме «Машина»"
+                : "Сейчас: " + (aa ? "Android Auto" : "CarPlay"), 14, Theme.DIM, false);
+        st.setPadding(px(4), px(10), px(4), 0);
+        page.addView(st);
+        boolean[] warn = new boolean[1];
+        String cert = BoxMode.aaCertSummary(warn);
+        TextView ct = text(Character.toUpperCase(cert.charAt(0)) + cert.substring(1), 14, warn[0] ? 0xFFFF9F0A : Theme.DIM, false);
+        ct.setPadding(px(4), px(6), px(4), 0);
+        page.addView(ct);
     }
 
     private void confirmBoxMode(final boolean car) {
@@ -760,7 +876,7 @@ public class SettingsActivity extends Activity {
             names.addView(text(e.label, 17, Theme.FG, false));
             names.addView(text(e.pkg + (e.pkg.equals(HomeCtl.QUICKSTEP) ? " · жест «свайп снизу»" : ""), 13, Theme.DIM, false));
             row.addView(names, new LinearLayout.LayoutParams(0, -2, 1f));
-            Switch sw = new Switch(this);
+            Switch sw = newSwitch();
             sw.setChecked(e.enabled);
             sw.setOnCheckedChangeListener((b, on) -> {
                 String err = HomeCtl.setEnabled(this, e.pkg, on);
@@ -850,6 +966,7 @@ public class SettingsActivity extends Activity {
                     + mhz(ThermalCtl.freq(0, "cpuinfo_max_freq")) + " МГц, ограничение " + l[0] + " из " + l[1]);
             int[] k = ThermalCtl.current();
             stKernel.setText("Сейчас в ядре: " + k[0] / 1000 + " / " + k[1] / 1000 + " °C");
+            syncGpu();
             ui.postDelayed(this, 2000);
         }
     };

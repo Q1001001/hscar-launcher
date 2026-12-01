@@ -5,6 +5,22 @@
 #  2) применяет сохранённые значения после перезагрузки.
 # Откат: удалить файл и перезагрузить.
 
+# --- Страховка пробного Android Auto: HSCar при возврате к CarPlay оставляет отметку. Если служба проекции
+#     команду не выполнила (бокс снова загрузился в Android Auto), протокол переключает этот скрипт: cp_aa
+#     хранит драйвер qpdata (1000 — CarPlay, 2000 — Android Auto, переживает перезагрузку), писать может только root.
+PF=/data/system/hscar/proto_carplay
+CP=/sys/devices/platform/soc/soc:qpdata_driver/cp_aa
+if [ -f $PF ]; then
+  rm -f $PF
+  if [ "$(cat $CP 2>/dev/null)" != 1000 ]; then
+    echo 1000 > $CP
+    log -t TboxProto "отметка HSCar: cp_aa=$(cat $CP 2>/dev/null) — возврат к CarPlay, перезагрузка"
+    sync; reboot
+  else
+    log -t TboxProto "отметка HSCar: уже CarPlay"
+  fi
+fi
+
 # --- Троттлинг «температура корпуса» (quiet-therm-step): заводские 50/53 °C.
 for z in /sys/class/thermal/thermal_zone*; do
   [ "$(cat $z/type 2>/dev/null)" = quiet-therm-step ] || continue

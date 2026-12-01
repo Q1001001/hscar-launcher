@@ -1,4 +1,4 @@
-# HSCar Launcher 1.3.1 — установка
+# HSCar Launcher 1.4 — установка
 
 Установка делается с компьютера двойным щелчком по файлу. Командная строка не нужна.
 
@@ -13,7 +13,7 @@
 
 ## Установка
 
-1. Распакуйте архив `HSCar-1.3.1.zip` в любую папку.
+1. Распакуйте архив `HSCar-1.4.zip` в любую папку.
 2. Подключите бокс к компьютеру кабелем и дождитесь, пока он загрузится (появится его экран).
    Если HSCar уже стоит, сначала переключите бокс в режим «Отладка»: **HSCar → Система → Режим бокса** и перезагрузка — иначе компьютер бокс не увидит.
 3. Запустите установщик:
@@ -119,18 +119,18 @@
 
 | Файл | Назначение |
 |---|---|
-| `HSCar-1.3.1.apk` | Лаунчер (подпись — платформенный ключ AOSP, `android.uid.system`) |
+| `HSCar-1.4.apk` | Лаунчер (подпись — платформенный ключ AOSP, `android.uid.system`) |
 | `installer/install.sh` | Установщик для Mac/Linux (вызывается из `.command`) |
 | `installer/install.ps1` | Установщик для Windows (вызывается из `.bat`) |
 | `installer/payload/setup.sh` | Вся работа на боксе: этапы `check`, `app`, `magisk-prep`, `magisk-flash`, `boot-script`, `verify`, `uninstall`, `restore-boot` |
-| `installer/payload/tbox-boot.sh` | Скрипт Magisk `service.d`: пороги троттлинга, большие ядра, savelog |
+| `installer/payload/tbox-boot.sh` | Скрипт Magisk `service.d`: пороги троттлинга, большие ядра, savelog; возврат к CarPlay, если уход из Android Auto не завершился |
 | `installer/payload/bootanimation.zip` | Экран загрузки (кладётся в `/data/bootanimation.zip`) |
 | `installer/payload/navhide.apk` | Оверлей `navigation_bar_width = 0` (он же встроен в APK) |
 | `installer/payload/Magisk-v31.1.apk` | Официальный Magisk без изменений, GPLv3, исходники: https://github.com/topjohnwu/Magisk/tree/v31.1 |
 | `extras/make_bootanim.py` | Генератор экрана загрузки (Python + Pillow) |
 
 SHA-256:
-- `HSCar-1.3.1.apk` — `93de4b19cedd0f7c5f0da5b5a071319f1bae95ff105c84f34c371f56351254ca`
+- `HSCar-1.4.apk` — `353aa991b103e3c0c9100f10ae98f78895ea2404b10ceefb16a3eed577f7b9b5`
 - `Magisk-v31.1.apk` — `89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7`
 
 Ручная установка без установщика:
@@ -138,7 +138,7 @@ SHA-256:
 adb push installer/payload/. /data/local/tmp/hscar/
 ```
 ```bash
-adb push HSCar-1.3.1.apk /data/local/tmp/hscar/HSCar.apk
+adb push HSCar-1.4.apk /data/local/tmp/hscar/HSCar.apk
 ```
 ```bash
 adb shell sh /data/local/tmp/hscar/setup.sh app

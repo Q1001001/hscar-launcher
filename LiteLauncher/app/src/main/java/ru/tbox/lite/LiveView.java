@@ -35,8 +35,10 @@ import java.util.concurrent.Executors;
  */
 final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
 
-    // Публичные: OWN_CONTENT_ONLY=8. Скрытые: SUPPORTS_TOUCH=64, DESTROY_CONTENT_ON_REMOVAL=256, TRUSTED=1024.
-    private static final int FLAGS = 8 | 64 | 256 | 1024;
+    // Публичные: PUBLIC=1, OWN_CONTENT_ONLY=8. Скрытые: SUPPORTS_TOUCH=64, DESTROY_CONTENT_ON_REMOVAL=256, TRUSTED=1024.
+    // PUBLIC — чтобы клавиатура (Gboard, чужой uid) могла открыть своё окно на этом дисплее: на частный дисплей
+    // окна добавляет только владелец и приложения, запущенные на нём. Без PRESENTATION плееры его не выбирают.
+    private static final int FLAGS = 1 | 8 | 64 | 256 | 1024;
 
     /** Зеркало не заработало один раз — дальше сразу копия (общий флаг процесса). */
     private static boolean sMirrorBroken;
@@ -47,6 +49,7 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
     private VirtualDisplay vd;
     private int displayId = -1;
     private boolean mirrorMode;
+
     private SurfaceControl mirror;
     private ImageReader sink;
     private static final int SINK = 32;
@@ -56,6 +59,11 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
     private final android.graphics.Matrix touchScale = new android.graphics.Matrix();
 
     private Runnable onFirstFrame;
+    /** Задержка первого запуска приложения (после загрузки бокса — чтобы главная зона стартовала первой). */
+    private long launchDelay;
+    private boolean launched;
+
+    void setLaunchDelay(long ms) { launchDelay = ms; }
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Bitmap probe;
     private long probeStart;
@@ -133,7 +141,7 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
                 Log.e(Hidden.TAG, "Виртуальный дисплей не создан", e);
                 return;
             }
-            Hidden.hideImeOn(displayId);
+            Hidden.imeInWindow(displayId);
         } else if (resized) {
             vd.resize(w, hgt, dpi);
         }
@@ -220,10 +228,13 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
         // иначе возврат на главную подтормаживает на каждом живом окне.
         final Bundle opts = o.toBundle();
         final Context ctx = getContext().getApplicationContext();
-        sLaunch.execute(() -> {
+        final Runnable start = () -> sLaunch.execute(() -> {
             try { ctx.startActivity(i, opts); }
             catch (RuntimeException e) { Log.e(Hidden.TAG, "Запуск в живом окне не удался", e); }
         });
+        if (!launched && launchDelay > 0) ui.postDelayed(() -> { if (displayId >= 0) start.run(); }, launchDelay);
+        else start.run();
+        launched = true;
         if (onFirstFrame != null) {
             probeStart = SystemClock.uptimeMillis();
             ui.removeCallbacks(probeTick);
@@ -247,6 +258,7 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
         if (scale != 1f) c.transform(touchScale);
         Hidden.injectToDisplay(c, displayId);
         c.recycle();
+        if (e.getActionMasked() == MotionEvent.ACTION_UP) ImeGuard.tapped(displayId);
         return true;
     }
 
@@ -289,6 +301,9 @@ final class LiveView extends SurfaceView implements SurfaceHolder.Callback {
     }
 
     private void fireFirstFrame() {
+        long up = SystemClock.elapsedRealtime();
+        if (up < 180_000 && onFirstFrame != null)
+            DiagLog.i("живое окно " + cn.getPackageName() + ": первый кадр, с загрузки " + String.format(java.util.Locale.ROOT, "%.1f", up / 1000f) + " с");
         ui.removeCallbacks(probeTick);
         Runnable r = onFirstFrame;
         onFirstFrame = null;

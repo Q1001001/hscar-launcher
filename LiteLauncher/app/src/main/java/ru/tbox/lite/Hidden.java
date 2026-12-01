@@ -132,9 +132,15 @@ final class Hidden {
     }
 
     /** Клавиатура на дисплее не показывается и не подключается (DISPLAY_IME_POLICY_HIDE = 2). */
-    static void hideImeOn(int displayId) {
+    /**
+     * Клавиатура для приложения в живом окне — внутри самого окна (DISPLAY_IME_POLICY_LOCAL = 0): касания по ней
+     * HSCar передаёт на виртуальный дисплей так же, как касания приложения. Раньше стояло HIDE (2): поле получало
+     * курсор, но клавиатура не появлялась или оставалась привязанной к HSCar — набранное никуда не попадало.
+     * FALLBACK_DISPLAY (1, на основном экране) в этой прошивке не работает: клавиатура ждёт SystemUI и не показывается.
+     */
+    static void imeInWindow(int displayId) {
         try {
-            wms().getClass().getMethod("setDisplayImePolicy", int.class, int.class).invoke(wms(), displayId, 2);
+            wms().getClass().getMethod("setDisplayImePolicy", int.class, int.class).invoke(wms(), displayId, 0);
         } catch (Throwable t) {
             Log.w(TAG, "setDisplayImePolicy недоступен", t);
         }

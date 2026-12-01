@@ -31,7 +31,12 @@ final class DiagLog {
     /** Что забираем из системного журнала (своё — по тегам TboxLite/TboxThermal/TboxPerf, TboxDiag — не дублируем). */
     private static final Pattern KEEP = Pattern.compile(
             " (TboxLite|TboxThermal|TboxPerf|sd-reverse|AndroidRuntime)\\b| E TboxDiag|NightMode|ANR in|FATAL EXCEPTION"
-            + "|Process ru\\.tbox\\.lite|lowmemorykiller|am_crash|Watchdog|thermal-engine.*(LEVEL|mitigat)");
+            + "|Process ru\\.tbox\\.lite|lowmemorykiller|am_crash|(?<!Package)Watchdog:|thermal-engine.*(LEVEL|mitigat)"
+            // навигация для CarPlay/приборной панели: строки службы CarPlay и штатного приложения про маршрут
+            + "|(?i:route ?guid|AUTONAVI|NaviBinder|naviturn|turningdirection|nextroadname|intersectiondistance"
+            + "|remaindistance|CarplayReverseSession\\w*(navi|route))"
+            // Android Auto (sdAutoReverse): навигация для приборки и переключение протокола
+            + "|(?i:sdAutoReverse|NavigationStatus|NextTurn|NAV_FOCUS|instrument.?cluster)|ATWrite|AT#CS|TboxProto|CERT_EXPIRED|AUTHENTICATION_FAILURE|(?i:certificate (has )?expired)");
     private static volatile File file;
     private static volatile String lastLogcat;      // время последней забранной строки системного журнала
 
@@ -99,6 +104,11 @@ final class DiagLog {
         }
     }
 
+    private static String prop(String k, String def) {
+        String v = PerfCtl.prop(k);
+        return v == null || v.isEmpty() ? def : v;
+    }
+
     // ---------------------------------------------------------------- раз в минуту
 
     /** Снимок состояния + новые строки системного журнала. Вызывается по TIME_TICK из панели; работа — в фоне. */
@@ -108,6 +118,10 @@ final class DiagLog {
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastTick < 30_000) return;      // после загрузки система шлёт TIME_TICK пачкой
         lastTick = now;
+        // Подписи приложений для строки отклика — снимаем на UI-потоке (список меняется только там).
+        final java.util.Map<String, String> labels = new java.util.HashMap<>();
+        for (AppRepo.App a : AppRepo.get(c).sorted) labels.put(a.pkg, a.label);
+        labels.put(c.getPackageName(), "HSCar");
         io.execute(() -> {
             try {
                 StringBuilder sb = new StringBuilder("· ");
@@ -116,6 +130,10 @@ final class DiagLog {
                 sb.append("; частоты: малые ").append(PerfCtl.freq(0, "scaling_cur_freq") / 1000).append('/').append(PerfCtl.freq(0, "scaling_max_freq") / 1000)
                   .append(", большие ").append(PerfCtl.freq(4, "scaling_cur_freq") / 1000).append('/').append(PerfCtl.freq(4, "scaling_max_freq") / 1000)
                   .append(" МГц, троттлинг ").append(b[0]).append('/').append(l[0]);
+                if (ThermalCtl.gpuLevels().length > 0)
+                    sb.append("; видеоядро ").append(ThermalCtl.gpuLong("devfreq/cur_freq") / 1_000_000).append(" МГц, загрузка ")
+                      .append(ThermalCtl.gpuLong("gpu_busy_percentage")).append(" %, ").append(deg(ThermalCtl.gpuTemp()))
+                      .append(", ограничение ").append(ThermalCtl.gpuLong("thermal_pwrlevel"));
                 sb.append("; нагрузка ").append(first(read("/proc/loadavg"), 3)).append(", PSI ").append(psi());
                 Boolean car = BoxMode.carRunning();
                 sb.append("; режим ").append(car == null ? "?" : car ? "машина" : "отладка");
@@ -123,7 +141,15 @@ final class DiagLog {
                   .append(Settings.System.getInt(c.getContentResolver(), Theme.SYS_KEY, -1)).append(", источник ")
                   .append(Theme.carSource(c) ? "магнитола" : "HSCar").append(')');
                 if (media != null) sb.append("; плеер ").append(media);
+                android.content.SharedPreferences lp = AppRepo.get(c).prefs;
+                Boolean aaP = BoxMode.aaSelected();
+                sb.append("; протокол ").append(aaP == null ? "?" : aaP ? "Android Auto" : "CarPlay");
+                sb.append("; живые окна ").append(lp.getInt(MainActivity.K_LIVE_SCALE, 100)).append('%');
+                if (Boolean.TRUE.equals(car)) sb.append("; CarPlay-навигация: магнитола ")
+                        .append(prop("suding.carplay.reverse.has.routeguidance", "?"));
                 append(TS.format(new Date()) + "  " + sb + "\n", false);
+                String ux = UxStats.minute(labels);
+                if (ux != null) append(TS.format(new Date()) + "  · " + ux + "\n", false);
                 harvest();
             } catch (Throwable t) {
                 Log.w(TAG, "снимок состояния", t);

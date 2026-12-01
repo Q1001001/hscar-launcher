@@ -114,6 +114,7 @@ public class DockService extends Service {
         tf.addAction(Intent.ACTION_TIME_CHANGED);
         tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(timeRx, tf);
+        registerNaviWatch();
         ThemeAuto.evaluate(this);
         media = new MediaCtl(this, this::showMedia);
         media.start();
@@ -131,6 +132,12 @@ public class DockService extends Service {
         // Частоты процессора в режиме «Машина» (скрипт прошивки закрепляет их при загрузке): сразу после загрузки — с паузой.
         long freqDelay = android.os.SystemClock.elapsedRealtime() < 3 * 60_000L ? 30_000L : 500L;
         ui.postDelayed(() -> repo.bg.execute(() -> PerfCtl.applyCarFreq(DockService.this)), freqDelay);
+        repo.bg.execute(() -> {             // срок сертификата Android Auto — в журнал при каждом запуске панели
+            boolean[] w = new boolean[1];
+            String c = BoxMode.aaCertSummary(w);
+            DiagLog.i((w[0] ? "ВНИМАНИЕ: " : "") + c);
+        });
+        BoxMode.trialOnBoot(this);      // пробный Android Auto: ждать подтверждения, иначе вернуть CarPlay
         ui.post(netTick);
         repo.addListener(onRepo);
         Theme.addListener(onTheme);
@@ -148,6 +155,7 @@ public class DockService extends Service {
         repo.removeListener(onRepo);
         Theme.removeListener(onTheme);
         try { unregisterReceiver(timeRx); } catch (RuntimeException ignored) { }
+        try { unregisterReceiver(naviRx); } catch (RuntimeException ignored) { }
         try { getContentResolver().unregisterContentObserver(dayNightObs); } catch (RuntimeException ignored) { }
         if (media != null) media.stop();
         appArea.release();
@@ -614,6 +622,53 @@ public class DockService extends Service {
         android.media.session.MediaController c = media == null ? null : media.current();
         if (c == null) return null;
         return c.getPackageName() + (MediaCtl.isPlaying(c) ? " играет" : " пауза");
+    }
+
+    // ---------------------------------------------------------------- навигация для CarPlay / приборной панели
+
+    /**
+     * Штатное приложение прошивки принимает данные навигации стандартным вещанием автонавигаторов
+     * (AUTONAVI_STANDARD_BROADCAST_SEND/RECV: манёвр, расстояния, улица) и отдаёт их службе CarPlay для магнитолы
+     * и приборной панели. Пишем в журнал всё, что по нему проходит: так видно, что именно бокс передаёт и в каком
+     * виде числа (запятая или точка). Одинаковые сообщения подряд — не чаще раза в 10 с.
+     */
+    private static final String[] NAVI_ACTIONS = {
+            "AUTONAVI_STANDARD_BROADCAST_SEND", "AUTONAVI_STANDARD_BROADCAST_RECV",
+            "AUTO_NAVI_SEND_ACTION", "AUTO_NAVI_RECEIVER_ACTION" };
+    private String naviLast;
+    private long naviLastAt;
+    private int naviCount;
+
+    private final android.content.BroadcastReceiver naviRx = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context c, Intent i) {
+            StringBuilder sb = new StringBuilder();
+            android.os.Bundle b = i.getExtras();
+            if (b != null) {
+                java.util.List<String> keys = new ArrayList<>(b.keySet());
+                Collections.sort(keys);
+                for (String k : keys) {
+                    Object v = b.get(k);
+                    String sv = String.valueOf(v);
+                    if (sv.length() > 80) sv = sv.substring(0, 80) + "…";
+                    sb.append(sb.length() == 0 ? "" : ", ").append(k).append('=').append(sv);
+                }
+            }
+            String msg = i.getAction() + " {" + sb + "}";
+            long now = android.os.SystemClock.elapsedRealtime();
+            naviCount++;
+            if (msg.equals(naviLast) && now - naviLastAt < 10_000) return;
+            naviLast = msg; naviLastAt = now;
+            DiagLog.i("навигация → CarPlay: " + msg + " (сообщений с запуска: " + naviCount + ")");
+        }
+    };
+
+    private void registerNaviWatch() {
+        android.content.IntentFilter f = new android.content.IntentFilter();
+        for (String a : NAVI_ACTIONS) f.addAction(a);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(naviRx, f, android.content.Context.RECEIVER_EXPORTED);
+            else registerReceiver(naviRx, f);
+        } catch (RuntimeException e) { DiagLog.w("наблюдение за навигацией", e); }
     }
 
     /** Кто меняет ночной режим: HSCar или прошивка (сигнал магнитолы, штатное расписание) — в журнал. */

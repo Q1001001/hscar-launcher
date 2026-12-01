@@ -74,6 +74,8 @@ final class AppRepo {
     private final int iconPx;
     private boolean loaded, loading;
 
+    boolean isLoaded() { return loaded; }
+
     private AppRepo(Context c) {
         ctx = c;
         prefs = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);

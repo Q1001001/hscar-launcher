@@ -7,6 +7,7 @@ import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -102,6 +103,7 @@ public class MainActivity extends Activity {
 
     float liveScale() { return repo.prefs.getInt(K_LIVE_SCALE, 100) / 100f; }
 
+
     static boolean isEditing() { return sInstance != null && sInstance.editing; }
 
     private void tellDock() { DockService.setOnDashboard(sResumed && !inApps, editing); }
@@ -136,6 +138,9 @@ public class MainActivity extends Activity {
 
         repo.addListener(onRepo);
         Theme.addListener(onTheme);
+        // Живые окна — сразу, не дожидаясь списка приложений (значки грузятся 1–2 с после загрузки бокса):
+        // ключ зоны — это имя компонента, этого достаточно для запуска.
+        if (!repo.isLoaded()) for (int z = 0; z < 3; z++) if (zoneCfg(z).startsWith("live:")) renderZone(z);
         repo.ensureLoaded();
     }
 
@@ -168,11 +173,21 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(unlockRx, f, android.content.Context.RECEIVER_EXPORTED);
         else registerReceiver(unlockRx, f);
         if (HSCarApp.unlocked(this)) uiH.post(this::onUnlocked);      // разблокировали, пока подписывались
+        else uiH.postDelayed(unlockPoll, 150);
     }
+
+    /** Широковещательное USER_UNLOCKED приходит с задержкой до секунды — дополнительно опрашиваем состояние. */
+    private final Runnable unlockPoll = new Runnable() {
+        @Override public void run() {
+            if (!gated) return;
+            if (HSCarApp.unlocked(MainActivity.this)) onUnlocked(); else uiH.postDelayed(this, 150);
+        }
+    };
 
     private void onUnlocked() {
         if (!gated) return;
         gated = false;
+        uiH.removeCallbacks(unlockPoll);
         try { unregisterReceiver(unlockRx); } catch (RuntimeException ignored) { }
         unlockRx = null;
         Hidden.systemBars(this, false);
@@ -190,11 +205,47 @@ public class MainActivity extends Activity {
         if (gated) return;
         Motion.enable();      // система возвращает процессу свой масштаб анимаций (0) при создании окон
         sResumed = true;
+        syncFocusable();
         tellDock();
         if (CrashGuard.isSafeMode(this)) showSafeModeDialog();
+        if (BoxMode.trialActive(this)) showAaTrialDialog();
         // Вернуть приложения в живые окна (если их разворачивали на весь экран); подхватить разрешение из настроек.
         float ls = liveScale();
-        for (ZoneFrame z : zones) if (z.live != null) { z.live.setScale(ls); z.live.attach(); }
+        for (int i = 0; i < zones.length; i++) {
+            ZoneFrame z = zones[i];
+            if (z.live == null) continue;
+            z.live.setScale(ls); z.live.attach();
+        }
+    }
+
+    private android.app.AlertDialog aaDialog;
+
+    /** Пробный Android Auto: подтвердить, что картинка на магнитоле есть; иначе по таймеру вернётся CarPlay. */
+    private void showAaTrialDialog() {
+        if (aaDialog != null && aaDialog.isShowing()) return;
+        aaDialog = new android.app.AlertDialog.Builder(this, Theme.dialog())
+                .setTitle("Оставить Android Auto?")
+                .setMessage("")
+                .setCancelable(false)
+                .setPositiveButton("Оставить", (d, w) -> BoxMode.trialConfirm(this))
+                .setNegativeButton("Вернуть CarPlay", (d, w) -> {
+                    BoxMode.trialDeadline = 0;
+                    String err = BoxMode.switchProtocol(this, false);
+                    if (err != null) android.widget.Toast.makeText(this, "Не удалось: " + err, android.widget.Toast.LENGTH_LONG).show();
+                })
+                .create();
+        aaDialog.show();
+        final Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (aaDialog == null || !aaDialog.isShowing()) return;
+                long left = (BoxMode.trialDeadline - android.os.SystemClock.uptimeMillis()) / 1000;
+                if (left <= 0 || !BoxMode.trialActive(MainActivity.this)) { aaDialog.dismiss(); return; }
+                aaDialog.setMessage("Бокс подключён к магнитоле по Android Auto. Если вы это видите — нажмите «Оставить».\n\n" +
+                        "Без подтверждения через " + left + " с бокс вернётся к CarPlay и перезагрузится.");
+                uiH.postDelayed(this, 1000);
+            }
+        };
+        tick.run();
     }
 
     private boolean safeAsked;
@@ -296,12 +347,31 @@ public class MainActivity extends Activity {
         boolean was = inApps;
         inApps = false;
         if (was) appsOut(); else { dashboard.setVisibility(View.VISIBLE); appsView.setVisibility(View.GONE); }
+        syncFocusable();
         tellDock();
+    }
+
+    /**
+     * На главной окно HSCar не берёт фокус ввода. Касание живого окна сначала приходит в окно HSCar (дисплей 0),
+     * и система, видя касание «мимо фокуса», возвращала фокус HSCar — отбирая его у приложения на виртуальном
+     * дисплее, куда HSCar тут же передаёт это касание. Кто успеет последним — у того фокус: отсюда клавиатура
+     * с опозданием, пропавший курсор и набор «в никуда». В списке приложений фокус нужен (кнопка «Назад»).
+     */
+    private void syncFocusable() {
+        // ALT_FOCUSABLE_IM при NOT_FOCUSABLE оставляет окно «целью слоя» клавиатуры: без него у дисплея 0 нет окна,
+        // над которым показать клавиатуру приложения из живого окна, и она не появляется.
+        int f = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+        boolean off = !gated && !inApps;
+        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (((lp.flags & f) == f) == off) return;
+        if (off) getWindow().addFlags(f); else getWindow().clearFlags(f);
     }
 
     private void showApps() {
         setEditing(false);
         inApps = true;
+        syncFocusable();
         page = 0;
         renderAppsPage();
         appsIn();
@@ -407,13 +477,17 @@ public class MainActivity extends Activity {
 
         if (cfg.startsWith("live:")) {
             AppRepo.App a = repo.byKey.get(cfg.substring(5));
-            if (a != null) {
+            ComponentName cn = a != null ? a.cn : repo.isLoaded() ? null : ComponentName.unflattenFromString(cfg.substring(5));
+            if (cn != null) {
                 FrameLayout box = new FrameLayout(this);
-                f.live = new LiveView(this, a.cn);
+                f.live = new LiveView(this, cn);
                 f.live.setScale(liveScale());
+                // Сразу после загрузки бокса главная зона (обычно Навигатор) стартует первой, остальные — чуть позже:
+                // процессор не делится между несколькими холодными запусками, и карта появляется быстрее.
+                if (f.index != 0 && android.os.SystemClock.elapsedRealtime() < 120_000) f.live.setLaunchDelay(1500);
                 box.addView(f.live, new FrameLayout.LayoutParams(-1, -1));
                 // Заставка со значком, пока приложение рисует первый кадр (иначе — чёрный прямоугольник).
-                final View cover = makeTile(a);
+                final View cover = a != null ? makeTile(a) : new View(this);
                 cover.setBackground(card());
                 cover.setClickable(false);
                 box.addView(cover, new FrameLayout.LayoutParams(-1, -1));
@@ -567,7 +641,7 @@ public class MainActivity extends Activity {
             final LiveView lv = f.live;
             lv.snapshot(bmp -> {
                 if (f.live == lv && f.themeCover == null) {
-                    View cover = makeCover(f, bmp);
+                    View cover = makeCover(f, bmp, false);
                     if (cover != null) { f.themeCover = cover; f.themeAwaiting = false; }
                 } else if (bmp != null) bmp.recycle();
                 if (--left[0] == 0) once.run();
@@ -579,13 +653,14 @@ public class MainActivity extends Activity {
     }
 
     /** Заглушка поверх живого окна: снимок кадра или плитка со значком. */
-    private View makeCover(ZoneFrame f, android.graphics.Bitmap bmp) {
+    private View makeCover(ZoneFrame f, android.graphics.Bitmap bmp, boolean swap) {
         LiveView lv = f.live;
         if (lv == null || !(lv.getParent() instanceof FrameLayout)) { if (bmp != null) bmp.recycle(); return null; }
         final View cover;
         if (bmp != null) {
             ImageView iv = new ImageView(this);
-            iv.setScaleType(ImageView.ScaleType.FIT_XY);
+            // При обмене зон снимок попадает в зону другой формы — обрезаем, а не растягиваем.
+            iv.setScaleType(swap ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_XY);
             iv.setImageBitmap(bmp);
             iv.setTag(bmp);
             cover = iv;
@@ -597,7 +672,7 @@ public class MainActivity extends Activity {
         }
         cover.setClickable(false);
         ((FrameLayout) lv.getParent()).addView(cover, new FrameLayout.LayoutParams(-1, -1));
-        DiagLog.i("живое окно: заглушка на смену темы (" + (bmp != null ? "снимок" : "значок") + ")");
+        if (!swap) DiagLog.i("живое окно: заглушка на смену темы (" + (bmp != null ? "снимок" : "значок") + ")");
         return cover;
     }
 
@@ -623,7 +698,7 @@ public class MainActivity extends Activity {
         if (lv == null) return;
         lv.snapshot(bmp -> {
             if (f.live != lv || f.themeCover != null) { if (bmp != null) bmp.recycle(); return; }
-            View cover = makeCover(f, bmp);
+            View cover = makeCover(f, bmp, false);
             if (cover != null) { f.themeCover = cover; awaitCover(f); }
         });
     }
@@ -670,6 +745,147 @@ public class MainActivity extends Activity {
         t.addView(tv, new LinearLayout.LayoutParams(-1, -2));
         t.setOnClickListener(v -> launch(a));
         return t;
+    }
+
+    // ---------------------------------------------------------------- жесты ручки зоны
+
+    private int edgeGuard = -1;
+
+    /** Нижняя граница полосы у верха экрана, где касание начинает системный жест «свайп сверху», px. */
+    int topEdgeGuard() {
+        if (edgeGuard >= 0) return edgeGuard;
+        android.content.res.Resources r = getResources();
+        int g = px(24);
+        int id = r.getIdentifier("system_gestures_start_threshold", "dimen", "android");
+        if (id != 0) g = Math.max(g, r.getDimensionPixelSize(id));
+        id = r.getIdentifier("status_bar_height", "dimen", "android");
+        if (id != 0) g = Math.max(g, r.getDimensionPixelSize(id));
+        return edgeGuard = g + px(2);
+    }
+
+    private GradientDrawable dragShade() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0x66000000);
+        g.setCornerRadius(px(18));
+        return g;
+    }
+
+    private GradientDrawable dropTarget() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0x220A84FF);
+        g.setStroke(px(3), 0xFF0A84FF);
+        g.setCornerRadius(px(18));
+        return g;
+    }
+
+    private int dropZone = -1;
+
+    /**
+     * Перетаскивание ручки зоны from: подсветить зону под пальцем. from < 0 — отпустили: снять подсветку.
+     * @return зона под пальцем (видимая и не исходная) или -1.
+     */
+    private int dragOver(int from, float rawX, float rawY) {
+        int hit = -1;
+        int[] at = new int[2];
+        for (int z = 0; z < 3; z++) {
+            ZoneFrame f = zones[z];
+            if (!dash.visible(z) || f.getWidth() == 0) continue;
+            f.getLocationOnScreen(at);
+            if (rawX >= at[0] && rawX < at[0] + f.getWidth() && rawY >= at[1] && rawY < at[1] + f.getHeight()) hit = z;
+        }
+        int src = from >= 0 ? from : -1;
+        if (hit == src) hit = -1;
+        int target = hit;
+        if (from < 0) {
+            // отпускание: итог — последняя подсвеченная зона
+            target = dropZone >= 0 && hit == dropZone ? dropZone : hit;
+            if (dropZone >= 0) zones[dropZone].setForeground(null);
+            dropZone = -1;
+            return target;
+        }
+        if (hit != dropZone) {
+            if (dropZone >= 0) zones[dropZone].setForeground(null);
+            dropZone = hit;
+            if (hit >= 0) { zones[hit].setForeground(dropTarget()); zones[hit].performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); }
+        }
+        return hit;
+    }
+
+    /**
+     * Поменять зоны местами. Содержимое переносится как есть: живые окна не перезапускаются (виртуальный дисплей
+     * переезжает вместе с видом и лишь меняет размер), виджеты и значки — те же виды.
+     */
+    private void swapZones(final int a, final int b) {
+        // Живые окна после переезда перерисовываются под новый размер (до секунды чёрного) — сначала закрываем их
+        // снимками последних кадров; снимки переезжают вместе с окнами и снимаются, когда придёт новый кадр.
+        final ZoneFrame[] fs = { zones[a], zones[b] };
+        final boolean[] done = { false };
+        final Runnable go = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            doSwap(a, b);
+            for (ZoneFrame f : fs) if (f.themeCover != null && !f.themeAwaiting) awaitCover(f);
+        };
+        int n = 0;
+        for (ZoneFrame f : fs) if (f.live != null && f.themeCover == null) n++;
+        if (n == 0) { go.run(); return; }
+        final int[] left = { n };
+        for (final ZoneFrame f : fs) {
+            if (f.live == null || f.themeCover != null) continue;
+            final LiveView lv = f.live;
+            lv.snapshot(bmp -> {
+                if (!done[0] && f.live == lv && f.themeCover == null) {
+                    View cover = makeCover(f, bmp, true);
+                    if (cover != null) { f.themeCover = cover; f.themeAwaiting = false; }
+                } else if (bmp != null) bmp.recycle();
+                if (--left[0] == 0) go.run();
+            });
+        }
+        uiH.postDelayed(go, 300);                // снимок задержался — меняем без него
+    }
+
+    private void doSwap(int a, int b) {
+        String ca = zoneCfg(a), cb = zoneCfg(b);
+        repo.save(repo.prefs.edit().putString(AppRepo.K_ZONE + a, cb).putString(AppRepo.K_ZONE + b, ca));
+        ZoneFrame fa = zones[a], fb = zones[b];
+        boolean simple = !ca.startsWith("auto:") && !cb.startsWith("auto:") && cb.equals(fb.shownCfg) && ca.equals(fa.shownCfg);
+        if (!simple) {
+            for (ZoneFrame f : new ZoneFrame[]{ fa, fb }) if (f.themeCover != null) { View c = f.themeCover; f.themeCover = null;
+                if (c.getParent() instanceof FrameLayout) ((FrameLayout) c.getParent()).removeView(c); }
+            renderZone(a); renderZone(b); DiagLog.i("зоны " + (a + 1) + "↔" + (b + 1) + " (перестроены)"); return; }
+        View va = fa.content(), vb = fb.content();
+        if (va != null) fa.removeView(va);
+        if (vb != null) fb.removeView(vb);
+        if (vb != null) fa.addView(vb, 0, new FrameLayout.LayoutParams(-1, -1));
+        if (va != null) fb.addView(va, 0, new FrameLayout.LayoutParams(-1, -1));
+        LiveView l = fa.live; fa.live = fb.live; fb.live = l;
+        int w = fa.widgetId; fa.widgetId = fb.widgetId; fb.widgetId = w;
+        String sc = fa.shownCfg; fa.shownCfg = fb.shownCfg; fb.shownCfg = sc;
+        View tc = fa.themeCover; fa.themeCover = fb.themeCover; fb.themeCover = tc;      // заглушки — внутри переносимых видов
+        boolean ta = fa.themeAwaiting; fa.themeAwaiting = fb.themeAwaiting; fb.themeAwaiting = ta;
+        fa.pushWidgetSize(); fb.pushWidgetSize();
+        if (va != null) fadeIn(va);
+        if (vb != null) fadeIn(vb);
+        fa.invalidate(); fb.invalidate();
+        DiagLog.i("зоны " + (a + 1) + "↔" + (b + 1) + ": " + ca + " ↔ " + cb);
+    }
+
+    /** Двойное касание ручки: открыть приложение зоны на весь экран. */
+    private void openZoneFull(int z) {
+        String cfg = zoneCfg(z);
+        ComponentName cn = null;
+        if (cfg.startsWith("live:") || cfg.startsWith("tile:") || cfg.startsWith("auto:")) {
+            String key = cfg.substring(5);
+            AppRepo.App a = repo.byKey.get(key);
+            cn = a != null ? a.cn : ComponentName.unflattenFromString(key);
+        } else if (cfg.startsWith("widget:")) {
+            AppWidgetProviderInfo info = awm.getAppWidgetInfo(parseInt(cfg.substring(7)));
+            AppRepo.App a = info == null ? null : repo.firstByPkg(info.provider.getPackageName());
+            if (a != null) cn = a.cn;
+        }
+        if (cn == null) return;
+        zones[z].performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+        launch(cn);
     }
 
     private void showZoneMenu(final int z) {
@@ -994,10 +1210,12 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- утилиты
 
-    private void launch(AppRepo.App a) {
+    private void launch(AppRepo.App a) { launch(a.cn); }
+
+    private void launch(ComponentName cn) {
         try {
             Hidden.startOnDefaultDisplay(this, new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.cn)
+                    .addCategory(Intent.CATEGORY_LAUNCHER).setComponent(cn)
                     .addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
         } catch (ActivityNotFoundException | SecurityException e) {
             toast("Не удалось открыть");
@@ -1058,6 +1276,7 @@ public class MainActivity extends Activity {
 
         /** Затемнение «Настроить» поверх зоны в режиме настройки; перехватывает касания у живого окна. */
         void syncEdit(boolean animate) {
+            invalidate();                 // ручка: скрыта в режиме настройки
             if (editing) {
                 if (editCover == null) {
                     TextView t = new TextView(getContext());
@@ -1111,8 +1330,142 @@ public class MainActivity extends Activity {
             }
         }
 
-        @Override public boolean onInterceptTouchEvent(MotionEvent e) { track(e); return fired && live == null; }
-        @Override public boolean onTouchEvent(MotionEvent e) { track(e); return true; }
+        // ---- ручка вверху зоны: двойное касание — на весь экран, перетаскивание на другую зону — поменять местами.
+        // Внутри живого окна двойное касание и свайпы принадлежат приложению (карта, плеер), поэтому жесты — на ручке.
+        private final android.graphics.Paint gripPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF gripRect = new android.graphics.RectF();
+        private boolean gripActive, gripDragging;
+        private float gripGlow;          // 0..1 — подсветка ручки при касании
+        private long lastGripTap;
+        private float tapX, tapY;
+        /** Одиночное касание ручки, не ставшее двойным, отдаётся приложению: под ручкой бывает строка поиска. */
+        private final Runnable gripTapToApp = () -> passTap(tapX, tapY);
+
+        boolean hasContent() { return shownCfg != null && !shownCfg.isEmpty() && !HIDDEN.equals(shownCfg); }
+
+        private boolean showGrip() { return !editing && hasContent() && getWidth() > px(120); }
+
+        /**
+         * Верх ручки в координатах зоны. Касание, начатое у самого верха экрана (выше порога системного жеста
+         * «свайп сверху», 24dp), система забирает себе и при тяге вниз выдвигает полоску строки состояния
+         * с затемнением — поэтому ручка и её зона касания начинаются ниже этого порога.
+         */
+        private int gripTop() {
+            int[] at = new int[2];
+            getLocationOnScreen(at);
+            return Math.max(0, topEdgeGuard() - at[1]);
+        }
+
+        /** Зона касания ручки — только вокруг самой полоски (в узком окне под ней строка поиска приложения). */
+        private boolean inGrip(float x, float y) {
+            float half = Math.min(px(48), getWidth() / 4f);
+            int top = gripTop();
+            return y >= top && y < top + px(28) && Math.abs(x - getWidth() / 2f) < half;
+        }
+
+        private void passTap(float x, float y) {
+            View v = content();
+            if (v == null) return;
+            long t = android.os.SystemClock.uptimeMillis();
+            float lx = x - v.getLeft(), ly = y - v.getTop();
+            MotionEvent d = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, lx, ly, 0);
+            MotionEvent u = MotionEvent.obtain(t, t + 40, MotionEvent.ACTION_UP, lx, ly, 0);
+            v.dispatchTouchEvent(d);
+            v.dispatchTouchEvent(u);
+            d.recycle();
+            u.recycle();
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas c) {
+            super.dispatchDraw(c);
+            if (!showGrip()) return;
+            float w = px(44) + px(12) * gripGlow, h = px(5), cx = getWidth() / 2f, y = gripTop() + px(9);
+            gripRect.set(cx - w / 2, y, cx + w / 2, y + h);
+            // Тёмная обводка — ручку видно и на светлой карте, и на тёмном видео.
+            gripPaint.setStyle(android.graphics.Paint.Style.FILL);
+            gripPaint.setColor(0x73000000);
+            c.drawRoundRect(gripRect.left - px(1.5f), gripRect.top - px(1.5f), gripRect.right + px(1.5f), gripRect.bottom + px(1.5f),
+                    h, h, gripPaint);
+            gripPaint.setColor(gripGlow > 0 ? 0xFF0A84FF : 0xD9FFFFFF);
+            c.drawRoundRect(gripRect, h / 2, h / 2, gripPaint);
+        }
+
+        private void glow(boolean on) {
+            gripGlow = on ? 1f : 0f;
+            invalidate();
+        }
+
+        private boolean gripTouch(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    gripDragging = false; x0 = e.getX(); y0 = e.getY();
+                    removeCallbacks(gripTapToApp);
+                    glow(true);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (!gripDragging && Math.hypot(e.getX() - x0, e.getY() - y0) > slop * 2) {
+                        gripDragging = true;
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        setForeground(dragShade());
+                    }
+                    if (gripDragging) dragOver(index, e.getRawX(), e.getRawY());
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    glow(false);
+                    gripActive = false;
+                    if (gripDragging) {
+                        gripDragging = false;
+                        setForeground(null);
+                        int target = dragOver(-1, e.getRawX(), e.getRawY());
+                        if (target >= 0 && target != index) swapZones(index, target);
+                        return true;
+                    }
+                    long now = android.os.SystemClock.uptimeMillis();
+                    int dbl = ViewConfiguration.getDoubleTapTimeout();
+                    if (now - lastGripTap < dbl + 100) { lastGripTap = 0; removeCallbacks(gripTapToApp); openZoneFull(index); }
+                    else {
+                        lastGripTap = now;
+                        tapX = x0; tapY = y0;
+                        postDelayed(gripTapToApp, dbl + 100);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    glow(false);
+                    gripActive = false;
+                    if (gripDragging) { gripDragging = false; setForeground(null); dragOver(-1, -1, -1); }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN && showGrip() && inGrip(e.getX(), e.getY())) {
+                gripActive = true;
+                removeCallbacks(longPress);
+                return true;
+            }
+            if (gripActive) return true;
+            track(e);
+            return fired && live == null;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (gripActive) return gripTouch(e);
+            track(e);
+            return true;
+        }
+
+        /** Содержимое зоны (без затемнения режима настройки и заглушки смены темы). */
+        View content() {
+            for (int i = 0; i < getChildCount(); i++) {
+                View v = getChildAt(i);
+                if (v != editCover && v != themeCover) return v;
+            }
+            return null;
+        }
 
         @Override
         protected void onSizeChanged(int w, int h, int ow, int oh) {

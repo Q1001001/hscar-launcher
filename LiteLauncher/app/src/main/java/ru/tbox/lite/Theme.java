@@ -27,6 +27,7 @@ final class Theme {
     // ---------------------------------------------------------------- настраиваемые цвета
 
     static final String[] ROLES = { "bg", "card", "panel", "fg", "dim", "icon", "list_top", "list_bottom" };
+    static final int ROLE_LIST_TOP = 6, ROLE_LIST_BOTTOM = 7;
     static final String[] ROLE_NAMES = {
             "Фон главной", "Зоны и карточки", "Боковая панель", "Текст", "Вторичный текст",
             "Значки панели", "Список приложений: верх", "Список приложений: низ" };
@@ -201,9 +202,26 @@ final class Theme {
         return dark ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
     }
 
-    static GradientDrawable listBackground() {
+    /**
+     * Градиент фона списка и настроек. По умолчанию выключен: на магнитоле картинка идёт видеопотоком H.264, и кодер
+     * сглаживает плавный тёмный градиент в заметные ступени даже с дизерингом (проверка в машине 01.12). Без градиента —
+     * ровный цвет «Список: верх» (в «Цветах» он называется «Фон списка и настроек», «низ» недоступен).
+     */
+    static final String K_GRADIENT = "list_gradient";
+
+    static boolean gradient() { return prefs != null && prefs.getBoolean(K_GRADIENT, false); }
+
+    static void setGradient(Context c, boolean on) {
+        init(c);
+        AppRepo.get(c).save(prefs.edit().putBoolean(K_GRADIENT, on));
+        notifyChanged();
+    }
+
+    static android.graphics.drawable.Drawable listBackground() {
+        if (!gradient()) return new android.graphics.drawable.ColorDrawable(LIST_TOP);
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{ LIST_TOP, LIST_BOTTOM });
         g.setDither(true);
         return g;
     }
+
 }

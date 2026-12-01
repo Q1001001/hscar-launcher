@@ -75,6 +75,35 @@ final class ThermalCtl {
         return new int[]{ -1, -1 };
     }
 
+    // ---------------------------------------------------------------- видеоядро (Adreno, kgsl)
+
+    static final File GPU = new File("/sys/class/kgsl/kgsl-3d0");
+
+    /** Ступени частот видеоядра, Гц, от высшей (уровень 0) к низшей; пусто — нет kgsl. */
+    static long[] gpuLevels() {
+        String s = read(new File(GPU, "devfreq/available_frequencies"));
+        if (s == null || s.isEmpty()) return new long[0];
+        String[] f = s.split("\\s+");
+        long[] out = new long[f.length];
+        for (int i = 0; i < f.length; i++) try { out[i] = Long.parseLong(f[i]); } catch (NumberFormatException e) { out[i] = -1; }
+        return out;
+    }
+
+    static long gpuLong(String name) {
+        String s = read(new File(GPU, name));
+        if (s == null) return -1;
+        int j = 0;
+        while (j < s.length() && Character.isDigit(s.charAt(j))) j++;
+        try { return Long.parseLong(s.substring(0, j)); } catch (NumberFormatException e) { return -1; }
+    }
+
+    /** Температура видеоядра (датчик gpu-usr), милли-°C. */
+    static int gpuTemp() {
+        File[] zs = new File("/sys/class/thermal").listFiles((d, n) -> n.startsWith("thermal_zone"));
+        if (zs != null) for (File z : zs) if ("gpu-usr".equals(read(new File(z, "type")))) return readInt(new File(z, "temp"));
+        return -1;
+    }
+
     static int freq(int cpu, String what) { return readInt(new File("/sys/devices/system/cpu/cpu" + cpu + "/cpufreq/" + what)); }
 
     // ---------------------------------------------------------------- сохранённые значения
